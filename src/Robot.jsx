@@ -29,9 +29,9 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
     let width = container.clientWidth || window.innerWidth;
     let height = container.clientHeight || window.innerHeight;
 
-    // 1. Scene, Camera, High-Precision WebGL Renderer
+    // 1. Scene, Camera, High-Precision WebGL Renderer (Pristine Luxury Studio White)
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x02050e, 0.0035);
+    scene.fog = new THREE.FogExp2(0xf4f7fa, 0.0025);
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 1000);
     camera.position.set(0, 0.15, 4.6);
@@ -43,59 +43,83 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
     });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setClearColor(0x02050e, 1.0);
+    renderer.setClearColor(0xf8fafc, 1.0);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.2;
+    renderer.toneMappingExposure = 1.05;
     container.appendChild(renderer.domElement);
 
-    // 2. High-Tech Studio 3-Point Lighting
-    const ambientLight = new THREE.AmbientLight(0x0a1428, 1.4);
+    // 2. High-End Architectural Studio 3-Point Lighting with Soft Shadowing
+    const ambientLight = new THREE.AmbientLight(0xffffff, 2.2);
     scene.add(ambientLight);
 
-    const keyLight = new THREE.DirectionalLight(0x38bdf8, 3.0);
-    keyLight.position.set(-4, 4, 4);
+    const keyLight = new THREE.DirectionalLight(0x0284c7, 1.8);
+    keyLight.position.set(-4, 5, 4);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xf59e0b, 1.8);
-    fillLight.position.set(4, 2.5, 3.5);
+    const fillLight = new THREE.DirectionalLight(0x6366f1, 1.2);
+    fillLight.position.set(4, 3, 3.5);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 3.2);
-    rimLight.position.set(0, 4.5, -4);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 2.0);
+    rimLight.position.set(0, 5, -4);
     scene.add(rimLight);
 
-    const auraLight = new THREE.PointLight(0x38bdf8, 2.2, 6);
+    const auraLight = new THREE.PointLight(0x0284c7, 1.8, 6);
     auraLight.position.set(0, 0.3, 1.2);
     scene.add(auraLight);
 
-    // 3. Dense 3D Flowing Particle Ocean (Dual Wave Streams)
-    const particleCount = 22000;
+    // Soft Studio Drop-Shadow Ground Disc beneath robot for grounding
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 128;
+    shadowCanvas.height = 128;
+    const sCtx = shadowCanvas.getContext('2d');
+    const sGrad = sCtx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    sGrad.addColorStop(0, 'rgba(15, 23, 42, 0.32)');
+    sGrad.addColorStop(0.5, 'rgba(15, 23, 42, 0.1)');
+    sGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, 128, 128);
+    const shadowTexture = new THREE.CanvasTexture(shadowCanvas);
+    const shadowGeo = new THREE.PlaneGeometry(3.5, 2.2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTexture,
+      transparent: true,
+      depthWrite: false,
+    });
+    const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowMesh.rotation.x = -Math.PI / 2;
+    shadowMesh.position.set(0, -1.35, 0);
+    scene.add(shadowMesh);
+
+    // 3. Ultra-Clean Professional Ambient Wave Ribbon (Positioned exclusively in background, behind robot)
+    const particleCount = 14000;
     const waveGeom = new THREE.BufferGeometry();
     const positions = new Float32Array(particleCount * 3);
     const colors = new Float32Array(particleCount * 3);
     const originalY = new Float32Array(particleCount);
     const waveFreqs = new Float32Array(particleCount);
 
-    const cyanColor = new THREE.Color(0x38bdf8);
-    const goldColor = new THREE.Color(0xf59e0b);
+    const primaryColor = new THREE.Color(0x0284c7); // Executive sapphire
+    const secondaryColor = new THREE.Color(0x38bdf8); // Light cyan
+    const accentColor = new THREE.Color(0x64748b);  // Subtle slate
 
     for (let i = 0; i < particleCount; i++) {
-      const u = (i % 180) / 180 - 0.5;
-      const v = Math.floor(i / 180) / 120 - 0.5;
+      const u = (i % 160) / 160 - 0.5;
+      const v = Math.floor(i / 160) / 90 - 0.5;
 
-      const x = u * 22 + (Math.random() - 0.5) * 0.15;
-      const z = -0.9 + v * 9.5 + Math.sin(u * 5) * 1.8;
-      const y = Math.sin(u * 4.2) * 1.5 + (Math.random() - 0.5) * 0.25;
+      // Keep particles pushed deep in the background (-2.2 to -5.0) so they NEVER obstruct the robot's face
+      const x = u * 24 + (Math.random() - 0.5) * 0.1;
+      const z = -2.4 + v * 5.0 + Math.sin(u * 4) * 0.8;
+      const y = Math.sin(u * 3.2) * 1.2 + (Math.random() - 0.5) * 0.15;
 
       positions[i * 3] = x;
       positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = z;
 
       originalY[i] = y;
-      waveFreqs[i] = 1.0 + Math.random() * 1.5;
+      waveFreqs[i] = 0.8 + Math.random() * 1.2;
 
-      const isRightSide = x > 0.25;
-      const col = isRightSide ? goldColor : cyanColor;
+      const col = Math.random() > 0.4 ? primaryColor : secondaryColor;
 
       colors[i * 3] = col.r;
       colors[i * 3 + 1] = col.g;
@@ -105,28 +129,28 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
     waveGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     waveGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
-    // Glow sprite
+    // Crisp soft particle sprite
     const cCanvas = document.createElement('canvas');
     cCanvas.width = 32;
     cCanvas.height = 32;
     const ctx = cCanvas.getContext('2d');
     const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
-    grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.35, 'rgba(56,189,248,0.85)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    grad.addColorStop(0, 'rgba(2, 132, 199, 0.9)');
+    grad.addColorStop(0.3, 'rgba(56, 189, 248, 0.5)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 32, 32);
 
     const spriteTexture = new THREE.CanvasTexture(cCanvas);
 
     const waveMaterial = new THREE.PointsMaterial({
-      size: 0.052,
+      size: 0.038,
       map: spriteTexture,
       transparent: true,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       depthWrite: false,
       vertexColors: true,
-      opacity: 0.88,
+      opacity: 0.65,
     });
 
     const waveParticles = new THREE.Points(waveGeom, waveMaterial);
@@ -150,9 +174,9 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
     let curHeadX = 0;
 
     // Color definitions
-    const purpleLightColor = new THREE.Color(0xc084fc); // LISTENING: PURPLE
-    const greenLightColor = new THREE.Color(0x22c55e);  // AI TALKING: GREEN
-    const cyanLightColor = new THREE.Color(0x38bdf8);   // IDLE: CYAN
+    const purpleLightColor = new THREE.Color(0x9333ea); // LISTENING: Vibrant Violet
+    const greenLightColor = new THREE.Color(0x16a34a);  // AI TALKING: Deep Executive Emerald
+    const defaultLightColor = new THREE.Color(0x0284c7); // IDLE: Executive Blue
 
     const animate = () => {
       const delta = clock.getDelta();
@@ -170,18 +194,18 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
           : 0.12;
 
       // Color transitions
-      let targetLighting = cyanLightColor;
+      let targetLighting = defaultLightColor;
       if (curState === 'hearing') {
         targetLighting = purpleLightColor; // PURPLE WHEN LISTENING
       } else if (curState === 'speaking') {
         targetLighting = greenLightColor;  // GREEN WHEN AI TALKING
       } else if (curState === 'thinking') {
-        targetLighting = new THREE.Color(0xf59e0b);
+        targetLighting = new THREE.Color(0xd97706);
       }
 
       keyLight.color.lerp(targetLighting, 0.1);
       auraLight.color.lerp(targetLighting, 0.1);
-      auraLight.intensity = 1.6 + activeFactor * 2.2;
+      auraLight.intensity = 1.4 + activeFactor * 1.8;
 
       // Update robot LED shaders, mouth equalizer, and eyes
       robot.updateState(curState, audioVol, micVol);

@@ -190,8 +190,11 @@ export default function App() {
         {/* Company Identity */}
         <div className="brand-section">
           <span className="logo-badge">EXPO 2026</span>
-          <span className="brand-title">AURA AI</span>
-          <span className="brand-sub">NexaCore Enterprise Solutions</span>
+          <div className="brand-titles-wrap">
+            <span className="brand-title">MUSTAFA ENTERPRISES</span>
+            <span className="brand-badge-pill">AI STALL RECEPTIONIST</span>
+          </div>
+          <span className="brand-sub">Garment Trims & Belt Manufacturers • Karachi Expo Centre</span>
         </div>
 
         {/* Essential Stall Controls */}
@@ -242,7 +245,7 @@ export default function App() {
         <div className="start-overlay" onClick={handleStart}>
           <div className="brand-section" style={{ marginBottom: 12 }}>
             <span className="logo-badge">EXPO 2026</span>
-            <span className="brand-title">AURA AI • NexaCore</span>
+            <span className="brand-title">MUSTAFA ENTERPRISES</span>
           </div>
           <button className="start-btn">TAP TO ENGAGE</button>
           <p className="start-hint">Activate microphone & live cybernetic neural session</p>

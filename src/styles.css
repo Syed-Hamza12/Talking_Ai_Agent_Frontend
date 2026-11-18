@@ -1,13 +1,13 @@
 :root {
-  --bg-color: #02050e;
-  --surface-color: rgba(10, 18, 38, 0.7);
-  --surface-border: rgba(56, 189, 248, 0.25);
-  --text-main: #f8fafc;
-  --text-dim: #94a3b8;
-  --primary-cyan: #38bdf8;
-  --accent-purple: #c084fc;
-  --accent-green: #22c55e;
-  --accent-amber: #f59e0b;
+  --bg-color: #f8fafc;
+  --surface-color: rgba(255, 255, 255, 0.88);
+  --surface-border: rgba(226, 232, 240, 0.95);
+  --text-main: #0f172a;
+  --text-dim: #64748b;
+  --primary-blue: #0284c7;
+  --accent-purple: #9333ea;
+  --accent-green: #16a34a;
+  --accent-amber: #d97706;
 }
 
 * {
@@ -25,15 +25,15 @@ body, html {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
 }
 
-/* Background Cyber Grid */
+/* Subtle Architectural Grid Pattern for Premium Corporate Feel */
 body::before {
   content: "";
   position: absolute;
   inset: 0;
   background-image: 
-    linear-gradient(rgba(56, 189, 248, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(56, 189, 248, 0.035) 1px, transparent 1px);
-  background-size: 48px 48px;
+    linear-gradient(rgba(2, 132, 199, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(2, 132, 199, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
   background-position: center center;
   pointer-events: none;
   z-index: 1;
@@ -52,7 +52,7 @@ body::before {
   z-index: 2;
 }
 
-/* Minimalist Professional Enterprise Top Bar */
+/* Minimalist High-End Executive Top Bar */
 .top-bar {
   width: 100%;
   display: flex;
@@ -65,38 +65,55 @@ body::before {
 .brand-section {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
+}
+
+.brand-titles-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .logo-badge {
-  background: linear-gradient(135deg, #0284c7, #38bdf8);
-  color: #fff;
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+  color: #ffffff;
   font-weight: 800;
   font-size: 13px;
-  letter-spacing: 1.5px;
-  padding: 6px 14px;
-  border-radius: 6px;
-  box-shadow: 0 0 16px rgba(56, 189, 248, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  letter-spacing: 1.6px;
+  padding: 8px 18px;
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.15);
 }
 
 .brand-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: #e0f2fe;
-  letter-spacing: 1.2px;
+  font-size: 19px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
-  text-shadow: 0 0 12px rgba(56, 189, 248, 0.5);
+}
+
+.brand-badge-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #0284c7;
+  background: rgba(2, 132, 199, 0.1);
+  border: 1px solid rgba(2, 132, 199, 0.25);
+  padding: 3px 8px;
+  border-radius: 12px;
+  text-transform: uppercase;
 }
 
 .brand-sub {
-  font-size: 12px;
-  font-weight: 400;
+  font-size: 13px;
+  font-weight: 500;
   color: #64748b;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.6px;
   margin-left: 8px;
-  padding-left: 10px;
-  border-left: 1px solid #1e293b;
+  padding-left: 14px;
+  border-left: 1px solid #cbd5e1;
 }
 
 /* Control Buttons (Mute, New Visitor, Fullscreen) */
@@ -111,15 +128,16 @@ body::before {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 16px;
-  background: rgba(10, 18, 38, 0.7);
-  border: 1px solid var(--surface-border);
+  padding: 7px 18px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 20px;
   font-size: 12px;
   letter-spacing: 0.6px;
   font-weight: 600;
-  color: #cbd5e1;
-  backdrop-filter: blur(10px);
+  color: #334155;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  backdrop-filter: blur(12px);
   transition: all 0.3s ease;
 }
 
@@ -130,39 +148,40 @@ body::before {
   transition: all 0.3s ease;
 }
 
-.state-pill.idle .state-dot { background-color: var(--primary-cyan); box-shadow: 0 0 10px var(--primary-cyan); }
-.state-pill.hearing .state-dot { background-color: var(--accent-purple); box-shadow: 0 0 12px var(--accent-purple); }
-.state-pill.hearing { border-color: rgba(192, 132, 252, 0.5); color: #e9d5ff; }
-.state-pill.speaking .state-dot { background-color: var(--accent-green); box-shadow: 0 0 14px var(--accent-green); }
-.state-pill.speaking { border-color: rgba(34, 197, 94, 0.5); color: #bbf7d0; }
-.state-pill.offline .state-dot { background-color: #ef4444; box-shadow: 0 0 10px #ef4444; }
+.state-pill.idle .state-dot { background-color: var(--primary-blue); box-shadow: 0 0 8px rgba(2, 132, 199, 0.5); }
+.state-pill.hearing .state-dot { background-color: var(--accent-purple); box-shadow: 0 0 10px rgba(147, 51, 234, 0.6); }
+.state-pill.hearing { border-color: rgba(147, 51, 234, 0.4); color: #7e22ce; }
+.state-pill.speaking .state-dot { background-color: var(--accent-green); box-shadow: 0 0 10px rgba(22, 163, 74, 0.6); }
+.state-pill.speaking { border-color: rgba(22, 163, 74, 0.4); color: #15803d; }
+.state-pill.offline .state-dot { background-color: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.5); }
 
 .ctrl-btn {
-  background: rgba(10, 18, 38, 0.75);
-  border: 1px solid var(--surface-border);
-  color: #93c5fd;
-  padding: 7px 18px;
-  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(226, 232, 240, 0.95);
+  color: #1e293b;
+  padding: 8px 18px;
+  border-radius: 8px;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.8px;
   cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
   backdrop-filter: blur(10px);
   transition: all 0.2s ease;
 }
 
 .ctrl-btn:hover {
-  background: rgba(56, 189, 248, 0.22);
+  background: #0284c7;
   color: #ffffff;
-  border-color: #38bdf8;
-  box-shadow: 0 0 16px rgba(56, 189, 248, 0.45);
+  border-color: #0284c7;
+  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.3);
 }
 
 .ctrl-btn.active {
-  background: rgba(239, 68, 68, 0.25);
-  border-color: #ef4444;
-  color: #fca5a5;
-  box-shadow: 0 0 14px rgba(239, 68, 68, 0.4);
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #dc2626;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.1);
 }
 
 /* 3D WebGL Canvas Layer */
@@ -185,7 +204,7 @@ body::before {
 .start-overlay {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at center, rgba(3, 7, 18, 0.94), #02050e 85%);
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.95), #f1f5f9 90%);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -196,23 +215,23 @@ body::before {
 }
 
 .start-btn {
-  background: linear-gradient(135deg, #0284c7, #38bdf8);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  color: #fff;
-  font-size: 22px;
+  background: linear-gradient(135deg, #0f172a, #0284c7);
+  border: none;
+  color: #ffffff;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: 1.5px;
   text-transform: uppercase;
   padding: 18px 52px;
   border-radius: 40px;
   cursor: pointer;
-  box-shadow: 0 0 36px rgba(56, 189, 248, 0.6);
+  box-shadow: 0 10px 28px rgba(2, 132, 199, 0.28);
   transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .start-btn:hover {
-  transform: scale(1.05);
-  box-shadow: 0 0 54px rgba(56, 189, 248, 0.9);
+  transform: scale(1.04);
+  box-shadow: 0 14px 36px rgba(2, 132, 199, 0.4);
 }
 
 .start-hint {
@@ -222,12 +241,12 @@ body::before {
   text-transform: uppercase;
 }
 
-/* Cinematic Edge Vignette */
+/* Soft Executive Peripheral Vignette */
 .app-container::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at center, transparent 45%, rgba(2, 5, 14, 0.65) 85%, rgba(2, 5, 14, 0.95) 100%);
+  background: radial-gradient(circle at center, transparent 60%, rgba(226, 232, 240, 0.4) 90%, rgba(203, 213, 225, 0.6) 100%);
   pointer-events: none;
   z-index: 10;
 }
