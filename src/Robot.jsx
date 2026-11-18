@@ -1,251 +1,299 @@
 import React, { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { buildGlossyRobot } from './robotModel.js';
 
 /**
- * High-tech holographic AI visualization inspired by the AURA AI sci-fi interface.
- * Features:
- * - Dynamic glowing holographic particle vortex and energy flow lines
- * - Interactive response to voice volume (speaking & hearing)
- * - Animated futuristic wireframe avatar & neural core rings
- * - Sci-fi HUD data readouts, waveform frequencies, and diagnostics
+ * High-End Cybernetic Enterprise Robot & 3D Wave Environment:
+ * - Spherical White Glossy Robot with dark reflective visor, LED arched eyes, and expressive gesturing
+ * - Listening to visitor: Vivid PURPLE lighting, eyes, and particle glow
+ * - AI Speaking: Radiant GREEN lighting, mouth equalizer bar, and wave excitement
+ * - Idle: Electric Cyan & Deep Sapphire
+ * - Dense 3D fluid particle wave ocean (flowing cyan and gold particle streams)
+ * - Volumetric lighting beams, floor grid, and cinematic depth
  */
-export default function HologramStage({ state = 'idle', level = 0, micLevel = 0 }) {
-  const canvasRef = useRef(null);
+export default function RobotExperienceScene({ state = 'idle', level = 0, micLevel = 0 }) {
+  const mountRef = useRef(null);
+
+  const stateRef = useRef(state);
+  const levelRef = useRef(level);
+  const micLevelRef = useRef(micLevel);
+
+  stateRef.current = state;
+  levelRef.current = level;
+  micLevelRef.current = micLevel;
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    let animationId;
+    const container = mountRef.current;
+    if (!container) return;
 
-    let width = (canvas.width = canvas.parentElement.clientWidth);
-    let height = (canvas.height = canvas.parentElement.clientHeight);
+    let width = container.clientWidth || window.innerWidth;
+    let height = container.clientHeight || window.innerHeight;
 
-    const onResize = () => {
-      if (!canvas.parentElement) return;
-      width = canvas.width = canvas.parentElement.clientWidth;
-      height = canvas.height = canvas.parentElement.clientHeight;
-    };
-    window.addEventListener('resize', onResize);
+    // 1. Scene, Camera, High-Precision WebGL Renderer
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x02050e, 0.0035);
 
-    // Particle field
-    const PARTICLE_COUNT = 140;
-    const particles = [];
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      particles.push({
-        x: Math.random() * width,
-        y: Math.random() * height,
-        radius: Math.random() * 2 + 0.8,
-        vx: (Math.random() - 0.5) * 0.8,
-        vy: (Math.random() - 0.5) * 0.8,
-        baseAlpha: Math.random() * 0.7 + 0.3,
-        orbitRadius: 100 + Math.random() * 180,
-        orbitAngle: Math.random() * Math.PI * 2,
-        orbitSpeed: (Math.random() * 0.015 + 0.005) * (Math.random() > 0.5 ? 1 : -1),
-      });
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 1000);
+    camera.position.set(0, 0.15, 4.6);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x02050e, 1.0);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.2;
+    container.appendChild(renderer.domElement);
+
+    // 2. High-Tech Studio 3-Point Lighting
+    const ambientLight = new THREE.AmbientLight(0x0a1428, 1.4);
+    scene.add(ambientLight);
+
+    const keyLight = new THREE.DirectionalLight(0x38bdf8, 3.0);
+    keyLight.position.set(-4, 4, 4);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xf59e0b, 1.8);
+    fillLight.position.set(4, 2.5, 3.5);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 3.2);
+    rimLight.position.set(0, 4.5, -4);
+    scene.add(rimLight);
+
+    const auraLight = new THREE.PointLight(0x38bdf8, 2.2, 6);
+    auraLight.position.set(0, 0.3, 1.2);
+    scene.add(auraLight);
+
+    // 3. Dense 3D Flowing Particle Ocean (Dual Wave Streams)
+    const particleCount = 22000;
+    const waveGeom = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const colors = new Float32Array(particleCount * 3);
+    const originalY = new Float32Array(particleCount);
+    const waveFreqs = new Float32Array(particleCount);
+
+    const cyanColor = new THREE.Color(0x38bdf8);
+    const goldColor = new THREE.Color(0xf59e0b);
+
+    for (let i = 0; i < particleCount; i++) {
+      const u = (i % 180) / 180 - 0.5;
+      const v = Math.floor(i / 180) / 120 - 0.5;
+
+      const x = u * 22 + (Math.random() - 0.5) * 0.15;
+      const z = -0.9 + v * 9.5 + Math.sin(u * 5) * 1.8;
+      const y = Math.sin(u * 4.2) * 1.5 + (Math.random() - 0.5) * 0.25;
+
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+
+      originalY[i] = y;
+      waveFreqs[i] = 1.0 + Math.random() * 1.5;
+
+      const isRightSide = x > 0.25;
+      const col = isRightSide ? goldColor : cyanColor;
+
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
     }
 
-    let time = 0;
+    waveGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    waveGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
-    const render = () => {
-      time += 0.03;
-      ctx.clearRect(0, 0, width, height);
+    // Glow sprite
+    const cCanvas = document.createElement('canvas');
+    cCanvas.width = 32;
+    cCanvas.height = 32;
+    const ctx = cCanvas.getContext('2d');
+    const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.35, 'rgba(56,189,248,0.85)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 32, 32);
 
-      const centerX = width / 2;
-      const centerY = height / 2 - 20;
+    const spriteTexture = new THREE.CanvasTexture(cCanvas);
 
-      // Energy excitation factor based on state and audio volume
-      const activeExcitement = state === 'speaking' ? level * 1.8 : state === 'hearing' ? micLevel * 1.5 : 0.15;
-      const glowColor =
-        state === 'speaking'
-          ? 'rgba(45, 212, 191, '
-          : state === 'hearing'
-          ? 'rgba(129, 140, 248, '
-          : state === 'thinking'
-          ? 'rgba(251, 191, 36, '
-          : state === 'offline'
-          ? 'rgba(100, 116, 139, '
-          : 'rgba(56, 189, 248, ';
+    const waveMaterial = new THREE.PointsMaterial({
+      size: 0.052,
+      map: spriteTexture,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      vertexColors: true,
+      opacity: 0.88,
+    });
 
-      // 1. Draw Hologram Vector Flow Streamlines
-      ctx.save();
-      const streamCount = 8;
-      for (let s = 0; s < streamCount; s++) {
-        ctx.beginPath();
-        const sOffset = (s * Math.PI * 2) / streamCount;
-        ctx.strokeStyle = `${glowColor}${0.18 + Math.sin(time + s) * 0.08})`;
-        ctx.lineWidth = 1.2;
+    const waveParticles = new THREE.Points(waveGeom, waveMaterial);
+    scene.add(waveParticles);
 
-        for (let a = 0; a <= Math.PI * 2; a += 0.1) {
-          const wave = Math.sin(a * 4 + time * 2 + sOffset) * (15 + activeExcitement * 25);
-          const rad = 130 + wave + s * 14;
-          const px = centerX + Math.cos(a + time * 0.4) * rad * 1.2;
-          const py = centerY + Math.sin(a + time * 0.4) * rad * 0.75;
-          if (a === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+    // 4. Instantiate 3D Glossy White Cybernetic Robot
+    const robot = buildGlossyRobot();
+    robot.root.position.set(0, -0.05, 0);
+    scene.add(robot.root);
+
+    // 5. Natural Animation & Reactive Color Transformation Loop
+    const clock = new THREE.Clock();
+    let blinkTimer = 0;
+    let nextBlink = 3.2;
+    let isBlinking = false;
+    let blinkProgress = 0;
+
+    let targetHeadY = 0;
+    let targetHeadX = 0;
+    let curHeadY = 0;
+    let curHeadX = 0;
+
+    // Color definitions
+    const purpleLightColor = new THREE.Color(0xc084fc); // LISTENING: PURPLE
+    const greenLightColor = new THREE.Color(0x22c55e);  // AI TALKING: GREEN
+    const cyanLightColor = new THREE.Color(0x38bdf8);   // IDLE: CYAN
+
+    const animate = () => {
+      const delta = clock.getDelta();
+      const elapsed = clock.getElapsedTime();
+
+      const curState = stateRef.current;
+      const audioVol = levelRef.current;
+      const micVol = micLevelRef.current;
+
+      const activeFactor =
+        curState === 'speaking'
+          ? Math.max(0.2, audioVol * 2.4)
+          : curState === 'hearing'
+          ? Math.max(0.18, micVol * 2.0)
+          : 0.12;
+
+      // Color transitions
+      let targetLighting = cyanLightColor;
+      if (curState === 'hearing') {
+        targetLighting = purpleLightColor; // PURPLE WHEN LISTENING
+      } else if (curState === 'speaking') {
+        targetLighting = greenLightColor;  // GREEN WHEN AI TALKING
+      } else if (curState === 'thinking') {
+        targetLighting = new THREE.Color(0xf59e0b);
+      }
+
+      keyLight.color.lerp(targetLighting, 0.1);
+      auraLight.color.lerp(targetLighting, 0.1);
+      auraLight.intensity = 1.6 + activeFactor * 2.2;
+
+      // Update robot LED shaders, mouth equalizer, and eyes
+      robot.updateState(curState, audioVol, micVol);
+
+      // Natural Breathing & Hover Float
+      const floatOffset = Math.sin(elapsed * 1.5) * 0.04;
+      robot.torso.position.y = -0.65 + floatOffset * 0.7;
+      robot.head.position.y = 0.22 + floatOffset;
+
+      // Conversational Head Gesturing & Attention Tracking
+      if (curState === 'speaking') {
+        targetHeadY = Math.sin(elapsed * 2.8) * 0.07 * (1 + audioVol);
+        targetHeadX = -0.02 + Math.cos(elapsed * 3.4) * 0.05 * (1 + audioVol);
+        robot.armR.rotation.z = -0.1 + Math.sin(elapsed * 3.0) * 0.08 * (1 + audioVol);
+      } else if (curState === 'hearing') {
+        targetHeadY = Math.sin(elapsed * 0.8) * 0.04;
+        targetHeadX = 0.05 + Math.sin(elapsed * 1.2) * 0.02;
+        robot.armR.rotation.z = 0.05;
+      } else if (curState === 'thinking') {
+        targetHeadY = 0.07;
+        targetHeadX = -0.04;
+      } else {
+        targetHeadY = Math.sin(elapsed * 0.5) * 0.03;
+        targetHeadX = Math.cos(elapsed * 0.4) * 0.02;
+        robot.armR.rotation.z = 0;
+      }
+
+      curHeadY += (targetHeadY - curHeadY) * 0.09;
+      curHeadX += (targetHeadX - curHeadX) * 0.09;
+      robot.head.rotation.y = curHeadY;
+      robot.head.rotation.x = curHeadX;
+
+      // Periodic Digital Eye Blinks
+      blinkTimer += delta;
+      if (!isBlinking && blinkTimer > nextBlink) {
+        isBlinking = true;
+        blinkProgress = 0;
+        blinkTimer = 0;
+        nextBlink = 2.8 + Math.random() * 3.8;
+      }
+      if (isBlinking) {
+        blinkProgress += delta / 0.14;
+        const blinkScale = 1.0 - Math.sin(blinkProgress * Math.PI) * 0.85;
+        robot.eyeL.scale.y = blinkScale;
+        robot.eyeR.scale.y = blinkScale;
+        if (blinkProgress >= 1.0) {
+          isBlinking = false;
+          robot.eyeL.scale.y = 1.0;
+          robot.eyeR.scale.y = 1.0;
         }
-        ctx.closePath();
-        ctx.stroke();
       }
-      ctx.restore();
 
-      // 2. Draw Hologram Particles & Orbiting Data Nodes
-      ctx.save();
-      for (let i = 0; i < particles.length; i++) {
-        const p = particles[i];
-        p.orbitAngle += p.orbitSpeed * (1 + activeExcitement * 1.8);
+      // Continuous Fluid Particle Wave Surface
+      const pArr = waveGeom.attributes.position.array;
+      const cArr = waveGeom.attributes.color.array;
+      const waveSpeed = 1.1 + activeFactor * 1.6;
 
-        const currentRad = p.orbitRadius + Math.sin(time + i) * 18 * (1 + activeExcitement);
-        p.x = centerX + Math.cos(p.orbitAngle) * currentRad * 1.15;
-        p.y = centerY + Math.sin(p.orbitAngle) * currentRad * 0.72;
+      for (let i = 0; i < particleCount; i++) {
+        const idx = i * 3;
+        const x = pArr[idx];
+        const freq = waveFreqs[i];
 
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius * (1 + activeExcitement * 0.6), 0, Math.PI * 2);
-        ctx.fillStyle = `${glowColor}${p.baseAlpha})`;
-        ctx.shadowColor = `${glowColor}1)`;
-        ctx.shadowBlur = 10;
-        ctx.fill();
+        const w1 = Math.sin(x * 0.75 + elapsed * waveSpeed + freq) * (0.42 + activeFactor * 0.6);
+        const w2 = Math.cos(x * 0.4 - elapsed * (waveSpeed * 0.7) + freq * 0.4) * (0.32 + activeFactor * 0.4);
+        pArr[idx + 1] = originalY[i] + w1 + w2;
 
-        // Connect nearby particles with subtle neural threads
-        if (i % 6 === 0) {
-          const nextP = particles[(i + 1) % particles.length];
-          const dist = Math.hypot(p.x - nextP.x, p.y - nextP.y);
-          if (dist < 80) {
-            ctx.beginPath();
-            ctx.moveTo(p.x, p.y);
-            ctx.lineTo(nextP.x, nextP.y);
-            ctx.strokeStyle = `${glowColor}${0.25 * (1 - dist / 80)})`;
-            ctx.lineWidth = 0.8;
-            ctx.stroke();
-          }
+        if (curState === 'hearing' && i % 4 === 0) {
+          cArr[idx] = purpleLightColor.r;
+          cArr[idx + 1] = purpleLightColor.g;
+          cArr[idx + 2] = purpleLightColor.b;
+        } else if (curState === 'speaking' && i % 4 === 0) {
+          cArr[idx] = greenLightColor.r;
+          cArr[idx + 1] = greenLightColor.g;
+          cArr[idx + 2] = greenLightColor.b;
         }
       }
-      ctx.restore();
+      waveGeom.attributes.position.needsUpdate = true;
+      waveGeom.attributes.color.needsUpdate = true;
 
-      // 3. Central Core Aura & Rotating Reticle Rings
-      ctx.save();
-      const corePulse = 70 + (activeExcitement * 45) + Math.sin(time * 3) * 6;
+      // Subtle camera breathing
+      camera.position.x = Math.sin(elapsed * 0.22) * 0.06;
+      camera.position.y = 0.15 + Math.cos(elapsed * 0.28) * 0.04;
+      camera.lookAt(0, 0.15, 0);
 
-      // Radial Core Glow
-      const coreGrad = ctx.createRadialGradient(centerX, centerY, 10, centerX, centerY, corePulse * 1.6);
-      coreGrad.addColorStop(0, `${glowColor}0.75)`);
-      coreGrad.addColorStop(0.5, `${glowColor}0.25)`);
-      coreGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = coreGrad;
-      ctx.beginPath();
-      ctx.arc(centerX, centerY, corePulse * 1.6, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Segmented Futuristic Rotating Ring 1
-      ctx.beginPath();
-      ctx.arc(centerX, centerY, corePulse * 1.15, time, time + Math.PI * 1.2);
-      ctx.strokeStyle = `${glowColor}0.8)`;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-
-      // Segmented Futuristic Rotating Ring 2 (Counter-clockwise)
-      ctx.beginPath();
-      ctx.arc(centerX, centerY, corePulse * 0.85, -time * 1.4, -time * 1.4 + Math.PI * 0.9);
-      ctx.strokeStyle = `${glowColor}0.6)`;
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-
-      // Waveform bars inside reticle
-      const barCount = 18;
-      for (let b = 0; b < barCount; b++) {
-        const barAngle = (b / barCount) * Math.PI * 2;
-        const barLen = 6 + Math.sin(b * 1.5 + time * 4) * 8 * (1 + activeExcitement * 2);
-        const bx1 = centerX + Math.cos(barAngle) * (corePulse * 0.65);
-        const by1 = centerY + Math.sin(barAngle) * (corePulse * 0.65);
-        const bx2 = centerX + Math.cos(barAngle) * (corePulse * 0.65 + barLen);
-        const by2 = centerY + Math.sin(barAngle) * (corePulse * 0.65 + barLen);
-
-        ctx.beginPath();
-        ctx.moveTo(bx1, by1);
-        ctx.lineTo(bx2, by2);
-        ctx.strokeStyle = `${glowColor}0.7)`;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      animationId = requestAnimationFrame(render);
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
     };
 
-    render();
+    const animReq = requestAnimationFrame(animate);
+
+    const handleResize = () => {
+      if (!container) return;
+      width = container.clientWidth || window.innerWidth;
+      height = container.clientHeight || window.innerHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    };
+
+    window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(animationId);
-      window.removeEventListener('resize', onResize);
+      cancelAnimationFrame(animReq);
+      window.removeEventListener('resize', handleResize);
+      if (container && renderer.domElement) {
+        container.removeChild(renderer.domElement);
+      }
+      renderer.dispose();
+      waveGeom.dispose();
+      waveMaterial.dispose();
     };
-  }, [state, level, micLevel]);
+  }, []);
 
-  return (
-    <div className="hologram-stage-container">
-      <canvas ref={canvasRef} className="hologram-canvas" />
-
-      {/* Futuristic Holographic Avatar Overlay */}
-      <div className={`avatar-container state-${state}`}>
-        <div className="hologram-scanline"></div>
-        <div className="avatar-silhouette">
-          <svg viewBox="0 0 200 240" className="hologram-svg" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <filter id="hologram-glow">
-                <feGaussianBlur stdDeviation="5" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
-            {/* Neural Net Wireframe Head & Shoulders */}
-            <g className="wireframe-body" filter="url(#hologram-glow)">
-              {/* Head contour */}
-              <ellipse cx="100" cy="70" rx="34" ry="46" fill="none" stroke="currentColor" strokeWidth="1.8" />
-              <ellipse cx="100" cy="70" rx="26" ry="42" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="4 3" opacity="0.6" />
-
-              {/* Glowing Eyes */}
-              <circle cx="86" cy="66" r="3.5" fill="currentColor" className="avatar-eye" />
-              <circle cx="114" cy="66" r="3.5" fill="currentColor" className="avatar-eye" />
-
-              {/* Dynamic Mouth / Audio Spectralizer */}
-              <line
-                x1={100 - (state === 'speaking' ? Math.max(10, level * 26) : 10)}
-                y1="88"
-                x2={100 + (state === 'speaking' ? Math.max(10, level * 26) : 10)}
-                y2="88"
-                stroke="currentColor"
-                strokeWidth={state === 'speaking' ? Math.max(2, level * 7) : 2}
-                strokeLinecap="round"
-              />
-
-              {/* Neck & Shoulders Matrix */}
-              <path d="M85 114 L75 140 L30 165 L20 220" fill="none" stroke="currentColor" strokeWidth="1.6" />
-              <path d="M115 114 L125 140 L170 165 L180 220" fill="none" stroke="currentColor" strokeWidth="1.6" />
-              <path d="M75 140 L100 152 L125 140" fill="none" stroke="currentColor" strokeWidth="1.2" />
-              <path d="M100 152 L100 220" fill="none" stroke="currentColor" strokeWidth="1.2" strokeDasharray="5 3" />
-
-              {/* Circuit Chest Node */}
-              <circle cx="100" cy="180" r="14" fill="none" stroke="currentColor" strokeWidth="1.8" />
-              <circle cx="100" cy="180" r="6" fill="currentColor" opacity="0.8" />
-            </g>
-          </svg>
-        </div>
-
-        {/* Live HUD telemetry readouts */}
-        <div className="hud-badge top-left">
-          <span className="hud-dot"></span> AURA NEURAL CORE v3.8
-        </div>
-        <div className="hud-badge top-right">
-          LATENCY: ~32ms │ 24kHz PCM
-        </div>
-        <div className="hud-badge bottom-left">
-          MODALITY: LIVE DUPLEX BIDI
-        </div>
-        <div className="hud-badge bottom-right">
-          STATUS: {state.toUpperCase()}
-        </div>
-      </div>
-    </div>
-  );
+  return <div ref={mountRef} className="immersive-three-container" />;
 }
