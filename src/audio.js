@@ -127,9 +127,15 @@ export class AudioPipeline {
     this.playbackAnalyser = null;
     this.nextPlayTime = 0;
     this.activeSources = [];
+    this.pendingAudioBuffers = []; // Unscheduled buffer queue when exceeding maxLookaheadSec
     this.animFrameId = null;
     this.isPlaying = false;
     this.currentPlaybackRms = 0;
+    this.playbackGeneration = 0; // Monotonic generation ID for playback turn isolation
+    this.queuedBytesCount = 0;
+    this.maxLookaheadSec = 1.5; // Max allowable scheduled audio buffer ahead of currentTime
+    this.maxQueuedBytes = 131072; // Hard queue memory limit (128 KB ~ 2.73s of 24kHz 16-bit mono)
+    this.maxPendingChunks = 50; // Hard limit on pending unscheduled chunks
 
     this._deviceChangeHandler = () => {
       if (this.onDeviceChange) this.onDeviceChange();
@@ -249,15 +255,42 @@ export class AudioPipeline {
 
     if (!this.watchdog) {
       this.watchdog = setInterval(() => {
-        if (this.isPlaying && this.playerCtx && this.playerCtx.currentTime > this.nextPlayTime + 0.4) {
+        if (this.isPlaying && this.playerCtx && this.playerCtx.currentTime > this.nextPlayTime + 0.4 && this.pendingAudioBuffers.length === 0) {
           this.activeSources = [];
           this._setPlaying(false);
         }
       }, 300);
     }
 
-    if (this.audioCtx.state === 'suspended') await this.audioCtx.resume();
-    if (this.playerCtx.state === 'suspended') await this.playerCtx.resume();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      try {
+        await this.audioCtx.resume();
+      } catch (e) {
+        console.warn('[AUDIO] audioCtx resume failed:', e.message);
+      }
+    }
+    if (this.playerCtx && this.playerCtx.state === 'suspended') {
+      try {
+        await this.playerCtx.resume();
+      } catch (e) {
+        console.warn('[AUDIO] playerCtx resume failed:', e.message);
+      }
+    }
+
+    // Browser tab visibility change handling: resume audio contexts if tab was backgrounded/suspended
+    if (typeof document !== 'undefined' && !this._visibilityHandler) {
+      this._visibilityHandler = () => {
+        if (document.visibilityState === 'visible') {
+          if (this.audioCtx && this.audioCtx.state === 'suspended') {
+            this.audioCtx.resume().catch((e) => console.warn('[AUDIO] audioCtx resume failed on visibilitychange:', e.message));
+          }
+          if (this.playerCtx && this.playerCtx.state === 'suspended') {
+            this.playerCtx.resume().catch((e) => console.warn('[AUDIO] playerCtx resume failed on visibilitychange:', e.message));
+          }
+        }
+      };
+      document.addEventListener('visibilitychange', this._visibilityHandler);
+    }
 
     if (!this.animFrameId) this._startVisualizerLoop();
   }
@@ -392,43 +425,136 @@ export class AudioPipeline {
     this._pcm = [];
   }
 
-  queueAudioChunk(arrayBuffer) {
+  queueAudioChunk(arrayBuffer, targetGeneration = null) {
     if (!this.playerCtx) return;
+
+    // Check generation ownership: if chunk was targeted to an older interrupted generation, drop it
+    if (targetGeneration !== null && targetGeneration !== this.playbackGeneration) {
+      return;
+    }
 
     const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
     if (usableBytes < 2) return;
+
+    // Memory guard: enforce hard queue limit
+    if (this.queuedBytesCount + usableBytes > this.maxQueuedBytes || this.pendingAudioBuffers.length >= this.maxPendingChunks) {
+      if (this.pendingAudioBuffers.length > 0) {
+        const dropped = this.pendingAudioBuffers.shift();
+        this.queuedBytesCount = Math.max(0, this.queuedBytesCount - dropped.byteLength);
+        console.warn(`[AUDIO PLAYBACK] Hard queue limit exceeded (${this.queuedBytesCount} bytes, ${this.pendingAudioBuffers.length} pending chunks). Dropped oldest unscheduled chunk.`);
+      } else {
+        console.warn(`[AUDIO PLAYBACK] Hard queue limit exceeded without pending chunks. Dropping incoming chunk.`);
+        return;
+      }
+    }
+
     const int16View = new Int16Array(arrayBuffer, 0, usableBytes / 2);
     const float32Data = new Float32Array(int16View.length);
     for (let i = 0; i < int16View.length; i++) {
       float32Data[i] = int16View[i] / 32768.0;
     }
 
-    const audioBuffer = this.playerCtx.createBuffer(1, float32Data.length, 24000);
-    audioBuffer.getChannelData(0).set(float32Data);
+    let audioBuffer;
+    try {
+      audioBuffer = this.playerCtx.createBuffer(1, float32Data.length, 24000);
+      audioBuffer.getChannelData(0).set(float32Data);
+    } catch (e) {
+      console.warn('[AUDIO PLAYBACK] Failed to create AudioBuffer:', e.message);
+      return;
+    }
+
+    const currentTime = this.playerCtx.currentTime;
+    if (this.nextPlayTime < currentTime) {
+      this.nextPlayTime = currentTime;
+    }
+
+    // Lookahead check: if nextPlayTime is beyond currentTime + maxLookaheadSec,
+    // place into pendingAudioBuffers without clamping or stacking timestamps!
+    if (this.nextPlayTime > currentTime + this.maxLookaheadSec) {
+      this.pendingAudioBuffers.push({
+        audioBuffer,
+        byteLength: usableBytes,
+        generation: this.playbackGeneration,
+      });
+      this.queuedBytesCount += usableBytes;
+      this._setPlaying(true);
+      return;
+    }
+
+    this._scheduleBuffer(audioBuffer, usableBytes, this.playbackGeneration);
+  }
+
+  _scheduleBuffer(audioBuffer, usableBytes, generation) {
+    if (!this.playerCtx || generation !== this.playbackGeneration) return;
 
     const source = this.playerCtx.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(this.analyserNode);
 
     const currentTime = this.playerCtx.currentTime;
-    if (this.nextPlayTime < currentTime) this.nextPlayTime = currentTime;
+    if (this.nextPlayTime < currentTime) {
+      this.nextPlayTime = currentTime;
+    }
 
-    source.start(this.nextPlayTime);
-    this.nextPlayTime += audioBuffer.duration;
+    try {
+      source.start(this.nextPlayTime);
+      this.nextPlayTime += audioBuffer.duration;
+    } catch (e) {
+      console.warn('[AUDIO PLAYBACK] Failed to start buffer source:', e.message);
+      return;
+    }
 
     this.activeSources.push(source);
+    this.queuedBytesCount += usableBytes;
     this._setPlaying(true);
 
     source.onended = () => {
+      // Ignore onended if belonging to an older, cleared generation
+      if (this.playbackGeneration !== generation) return;
+
       const idx = this.activeSources.indexOf(source);
       if (idx !== -1) this.activeSources.splice(idx, 1);
-      if (this.activeSources.length === 0) this._setPlaying(false);
+      this.queuedBytesCount = Math.max(0, this.queuedBytesCount - usableBytes);
+
+      // Drain any pending buffers that now fit within the lookahead window
+      this._drainPendingBuffers();
+
+      if (this.activeSources.length === 0 && this.pendingAudioBuffers.length === 0) {
+        this._setPlaying(false);
+      }
     };
   }
 
+  _drainPendingBuffers() {
+    if (!this.playerCtx || this.pendingAudioBuffers.length === 0) return;
+
+    const currentTime = this.playerCtx.currentTime;
+    while (this.pendingAudioBuffers.length > 0) {
+      if (this.nextPlayTime < currentTime) {
+        this.nextPlayTime = currentTime;
+      }
+      if (this.nextPlayTime > currentTime + this.maxLookaheadSec) {
+        break;
+      }
+      const item = this.pendingAudioBuffers.shift();
+      // Drop item if it belongs to an older generation
+      if (item.generation === this.playbackGeneration) {
+        // Decrement queuedBytesCount because _scheduleBuffer will re-add it
+        this.queuedBytesCount = Math.max(0, this.queuedBytesCount - item.byteLength);
+        this._scheduleBuffer(item.audioBuffer, item.byteLength, item.generation);
+      } else {
+        this.queuedBytesCount = Math.max(0, this.queuedBytesCount - item.byteLength);
+      }
+    }
+  }
+
   clear() {
+    this.playbackGeneration++; // Monotonically advance generation ID to invalidate any stale chunks or callbacks
     const sources = this.activeSources;
     this.activeSources = [];
+    this.pendingAudioBuffers = [];
+    this.queuedBytesCount = 0;
+
     for (const src of sources) {
       try {
         src.onended = null;
@@ -436,7 +562,10 @@ export class AudioPipeline {
         src.disconnect();
       } catch (e) { }
     }
-    if (this.playerCtx) this.nextPlayTime = this.playerCtx.currentTime;
+
+    if (this.playerCtx) {
+      this.nextPlayTime = this.playerCtx.currentTime;
+    }
     this._setPlaying(false);
     if (this.onVolumeLevel) this.onVolumeLevel(0);
   }
@@ -485,6 +614,10 @@ export class AudioPipeline {
   }
 
   destroy() {
+    if (typeof document !== 'undefined' && this._visibilityHandler) {
+      document.removeEventListener('visibilitychange', this._visibilityHandler);
+      this._visibilityHandler = null;
+    }
     if (navigator.mediaDevices && navigator.mediaDevices.removeEventListener) {
       navigator.mediaDevices.removeEventListener('devicechange', this._deviceChangeHandler);
     }
