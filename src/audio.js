@@ -1,93 +1,122 @@
 // Audio pipeline: mic -> 16 kHz PCM chunks (with loudness), and gapless 24 kHz PCM playback.
 
-const TARGET_RATE = 16000;
-const CHUNK_SAMPLES = 4096; // ~256 ms at 16 kHz
+export const TARGET_RATE = 16000;
+// 512 samples at 16 kHz = 32 ms chunk duration (targets 20-40 ms range)
+export const CHUNK_SAMPLES = 512;
 
+export const DEFAULT_MIC_CONFIG = {
+  deviceId: '',
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: false, // Default to OFF per requirements
+  sensitivity: 1.0,       // Configurable gain multiplier
+};
 
-// Decides which microphone chunks are worth sending to Gemini.
-// - Quiet room / far-away crowd noise is not sent (saves quota, avoids false triggers).
-// - While the robot talks (and ~0.5 s after) NOTHING is sent, so the robot can never hear itself.
-// - Optional barge-in (cfg.ALLOW_BARGE_IN): much louder than the robot's own echo for ~0.75 s = stop robot.
+export const DEFAULT_GATE_CONFIG = {
+  enabled: true,         // Can be toggled on/off
+  minRms: 50,            // Conservative threshold (removed aggressive 500 fixed rejection)
+  noiseMultiplier: 1.8,  // Conservative multiplier
+  maxThreshold: 2000,
+  maxNoiseFloor: 800,
+  hangoverChunks: 25,    // ~800 ms hangover at 32 ms/chunk to preserve sentence endings
+  prerollChunks: 12,     // ~384 ms pre-roll at 32 ms/chunk so initial syllables/words are never cut
+};
+
+// Conservative adaptive noise gate with pre-roll buffering.
+// Designed to keep quiet speech, preserve starting syllables, allow full duplex,
+// and avoid artificial energy-based suppression of visitor interruptions.
 export class VoiceGate {
-  constructor(cfg) {
-    this.cfg = cfg;
-    this.noiseFloor = 80;
-    this.echoLevel = 1500;
+  constructor(cfg = {}) {
+    this.cfg = { ...DEFAULT_GATE_CONFIG, ...cfg };
+    this.noiseFloor = 30;
     this.reset();
+  }
+
+  updateConfig(cfg = {}) {
+    this.cfg = { ...this.cfg, ...cfg };
   }
 
   reset() {
     this.hangover = 0;
     this.preroll = [];
-    this.bargeStreak = 0;
   }
 
   threshold() {
     const c = this.cfg;
-    return Math.min(c.MAX_THRESHOLD, Math.max(c.MIN_RMS, this.noiseFloor * c.NOISE_MULT));
+    return Math.min(c.maxThreshold, Math.max(c.minRms, this.noiseFloor * c.noiseMultiplier));
   }
 
-  process(buffer, rms, robotBusy, robotPlaying) {
+  process(buffer, rms) {
     const c = this.cfg;
-    const out = { send: [], speaking: false, gateClosed: false, bargeIn: false };
+    const out = { send: [], speaking: false, gateClosed: false };
 
-    if (robotBusy) {
-      this.hangover = 0;
-      this.preroll = [];
-      if (c.ALLOW_BARGE_IN && robotPlaying) {
-        const loud = rms > Math.max(c.BARGE_MIN_RMS, this.echoLevel * c.BARGE_ECHO_MULT);
-        if (!loud) this.echoLevel = this.echoLevel * 0.9 + rms * 0.1; // learn the robot's own echo level
-        this.bargeStreak = loud ? this.bargeStreak + 1 : 0;
-        if (this.bargeStreak >= c.BARGE_CHUNKS) {
-          this.bargeStreak = 0;
-          out.bargeIn = true;
-        }
-      } else {
-        this.bargeStreak = 0;
-      }
+    // If gate is disabled, pass all audio directly (full duplex)
+    if (!c.enabled) {
+      out.send = [buffer];
+      out.speaking = true;
       return out;
     }
 
-    this.bargeStreak = 0;
-    const isSpeech = rms > this.threshold();
+    const currentThreshold = this.threshold();
+    const isSpeech = rms > currentThreshold;
 
+    // Track background noise floor ONLY when visitor is not speaking
     if (!isSpeech && this.hangover === 0) {
-      this.noiseFloor = Math.min(c.MAX_FLOOR, this.noiseFloor * 0.95 + rms * 0.05);
+      this.noiseFloor = Math.min(c.maxNoiseFloor, this.noiseFloor * 0.96 + rms * 0.04);
     }
 
     if (isSpeech) {
-      this.hangover = c.HANGOVER_CHUNKS;
+      this.hangover = c.hangoverChunks;
       out.speaking = true;
       out.send = [...this.preroll, buffer];
       this.preroll = [];
     } else if (this.hangover > 0) {
       this.hangover -= 1;
       out.send = [buffer];
-      if (this.hangover === 0) out.gateClosed = true;
+      if (this.hangover === 0) {
+        out.gateClosed = true;
+      }
     } else {
       this.preroll.push(buffer);
-      if (this.preroll.length > c.PREROLL_CHUNKS) this.preroll.shift();
+      if (this.preroll.length > c.prerollChunks) {
+        this.preroll.shift();
+      }
     }
+
     return out;
   }
 }
 
 export class AudioPipeline {
-  // onAudioChunk(buffer, rms): rms is loudness in Int16 units (silence ~30-80, close speech ~1500-4000)
-  constructor({ onAudioChunk, onPlayStateChange, onVolumeLevel, onMicLevel }) {
+  constructor({
+    onAudioChunk,
+    onPlayStateChange,
+    onVolumeLevel,
+    onMicLevel,
+    onDeviceChange,
+    onError,
+    micConfig = {},
+  }) {
     this.onAudioChunk = onAudioChunk;
     this.onPlayStateChange = onPlayStateChange;
     this.onVolumeLevel = onVolumeLevel;
     this.onMicLevel = onMicLevel;
+    this.onDeviceChange = onDeviceChange;
+    this.onError = onError;
+
+    this.micConfig = { ...DEFAULT_MIC_CONFIG, ...micConfig };
+    this.sensitivity = this.micConfig.sensitivity || 1.0;
 
     this.audioCtx = null;
     this.micStream = null;
     this.micStarting = false;
     this.scriptNode = null;
     this.micSource = null;
+    this.micGainNode = null;
     this.micAnalyser = null;
+    this.activeTrack = null;
 
-    // resampler state (carried between callbacks so there are no clicks)
+    // Resampler state
     this._acc = 0;
     this._cnt = 0;
     this._phase = 0;
@@ -95,10 +124,104 @@ export class AudioPipeline {
 
     this.playerCtx = null;
     this.analyserNode = null;
+    this.playbackAnalyser = null;
     this.nextPlayTime = 0;
     this.activeSources = [];
     this.animFrameId = null;
     this.isPlaying = false;
+    this.currentPlaybackRms = 0;
+
+    this._deviceChangeHandler = () => {
+      if (this.onDeviceChange) this.onDeviceChange();
+    };
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', this._deviceChangeHandler);
+    }
+  }
+
+  setSensitivity(val) {
+    this.sensitivity = Math.max(0.1, Math.min(5.0, Number(val) || 1.0));
+    this.micConfig.sensitivity = this.sensitivity;
+    if (this.micGainNode && this.audioCtx) {
+      this.micGainNode.gain.setValueAtTime(this.sensitivity, this.audioCtx.currentTime);
+    }
+  }
+
+  async setMicConfig(newConfig = {}) {
+    const prevDeviceId = this.micConfig.deviceId;
+    const prevEcho = this.micConfig.echoCancellation;
+    const prevNoise = this.micConfig.noiseSuppression;
+    const prevAgc = this.micConfig.autoGainControl;
+
+    this.micConfig = { ...this.micConfig, ...newConfig };
+    if (newConfig.sensitivity !== undefined) {
+      this.setSensitivity(newConfig.sensitivity);
+    }
+
+    // Try applying track constraints dynamically if track supports applyConstraints
+    const deviceChanged = newConfig.deviceId !== undefined && newConfig.deviceId !== prevDeviceId;
+    const constraintsChanged =
+      newConfig.echoCancellation !== undefined && newConfig.echoCancellation !== prevEcho ||
+      newConfig.noiseSuppression !== undefined && newConfig.noiseSuppression !== prevNoise ||
+      newConfig.autoGainControl !== undefined && newConfig.autoGainControl !== prevAgc;
+
+    if (this.micStream && this.activeTrack) {
+      if (deviceChanged) {
+        console.log('[AUDIO] Device changed, restarting mic stream...');
+        this.stopMic();
+        await this.startMic();
+      } else if (constraintsChanged) {
+        try {
+          const trackConstraints = {
+            echoCancellation: this.micConfig.echoCancellation !== false,
+            noiseSuppression: this.micConfig.noiseSuppression !== false,
+            autoGainControl: Boolean(this.micConfig.autoGainControl),
+          };
+          if (typeof this.activeTrack.applyConstraints === 'function') {
+            await this.activeTrack.applyConstraints(trackConstraints);
+            console.log('[AUDIO] Applied updated track constraints dynamically:', this.getActiveTrackSettings());
+          } else {
+            throw new Error('applyConstraints not supported');
+          }
+        } catch (e) {
+          console.log('[AUDIO] applyConstraints failed or unsupported, restarting stream:', e.message);
+          this.stopMic();
+          await this.startMic();
+        }
+      }
+    }
+  }
+
+  async getAudioInputDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      return [];
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices.filter((d) => d.kind === 'audioinput');
+    } catch (e) {
+      console.warn('[AUDIO] Failed to enumerate audio devices:', e);
+      return [];
+    }
+  }
+
+  getActiveTrackSettings() {
+    if (this.activeTrack && typeof this.activeTrack.getSettings === 'function') {
+      return this.activeTrack.getSettings();
+    }
+    return null;
+  }
+
+  getPlaybackRms() {
+    if (!this.isPlaying || !this.playbackAnalyser) return 0;
+    const data = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
+    this.playbackAnalyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) {
+      const norm = (data[i] - 128) / 128.0;
+      sum += norm * norm;
+    }
+    return Math.sqrt(sum / data.length);
   }
 
   async initAudioContexts() {
@@ -115,10 +238,15 @@ export class AudioPipeline {
       this.analyserNode = this.playerCtx.createAnalyser();
       this.analyserNode.fftSize = 256;
       this.analyserNode.smoothingTimeConstant = 0.5;
-      this.analyserNode.connect(this.playerCtx.destination);
+
+      this.playbackAnalyser = this.playerCtx.createAnalyser();
+      this.playbackAnalyser.fftSize = 256;
+      this.playbackAnalyser.smoothingTimeConstant = 0.2;
+
+      this.analyserNode.connect(this.playbackAnalyser);
+      this.playbackAnalyser.connect(this.playerCtx.destination);
     }
 
-    // safety net: if the browser forgets to tell us playback ended, never stay "playing" forever
     if (!this.watchdog) {
       this.watchdog = setInterval(() => {
         if (this.isPlaying && this.playerCtx && this.playerCtx.currentTime > this.nextPlayTime + 0.4) {
@@ -135,42 +263,67 @@ export class AudioPipeline {
   }
 
   async startMic() {
-    // IMPORTANT: server sends 'ready' again after every Gemini reconnect.
-    // Without this guard each reconnect started ANOTHER mic stream (double audio, double tokens).
     if (this.micStream || this.micStarting) return;
     this.micStarting = true;
     try {
-      console.log('[AUDIO] Requesting microphone access...');
+      console.log('[AUDIO] Requesting microphone access with config:', this.micConfig);
       await this.initAudioContexts();
 
+      const audioConstraints = {
+        channelCount: 1,
+        echoCancellation: this.micConfig.echoCancellation !== false,
+        noiseSuppression: this.micConfig.noiseSuppression !== false,
+        autoGainControl: Boolean(this.micConfig.autoGainControl),
+      };
+
+      if (this.micConfig.deviceId) {
+        audioConstraints.deviceId = { exact: this.micConfig.deviceId };
+      }
+
       this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: audioConstraints,
       });
-      console.log('[AUDIO] Microphone granted.');
+
+      const audioTracks = this.micStream.getAudioTracks();
+      if (audioTracks.length > 0) {
+        this.activeTrack = audioTracks[0];
+        console.log('[AUDIO] Active microphone track label:', this.activeTrack.label);
+        console.log('[AUDIO] Active track settings:', this.activeTrack.getSettings());
+
+        this.activeTrack.onended = () => {
+          console.warn('[AUDIO] Microphone track ended/disconnected.');
+          if (this.onError) {
+            this.onError(new Error('Microphone disconnected or track ended'));
+          }
+          this.stopMic();
+        };
+      }
 
       this.micSource = this.audioCtx.createMediaStreamSource(this.micStream);
 
+      // Configurable sensitivity gain node
+      this.micGainNode = this.audioCtx.createGain();
+      this.micGainNode.gain.setValueAtTime(this.sensitivity, this.audioCtx.currentTime);
+
       this.micAnalyser = this.audioCtx.createAnalyser();
       this.micAnalyser.fftSize = 256;
-      this.micAnalyser.smoothingTimeConstant = 0.3;
-      this.micSource.connect(this.micAnalyser);
+      this.micAnalyser.smoothingTimeConstant = 0.2;
+
+      this.micSource.connect(this.micGainNode);
+      this.micGainNode.connect(this.micAnalyser);
 
       this._acc = 0;
       this._cnt = 0;
       this._phase = 0;
       this._pcm = [];
 
-      this.scriptNode = this.audioCtx.createScriptProcessor(4096, 1, 1);
+      // Process in smaller blocks (1024 or 2048) to feed 512-sample (32 ms) chunks promptly
+      const bufferSize = 2048;
+      this.scriptNode = this.audioCtx.createScriptProcessor(bufferSize, 1, 1);
       this.scriptNode.onaudioprocess = (e) => {
         const input = e.inputBuffer.getChannelData(0);
-        const ratio = this.audioCtx.sampleRate / TARGET_RATE; // 1 when the context is 16 kHz
+        const ratio = this.audioCtx.sampleRate / TARGET_RATE;
 
-        // average-and-decimate resampler (also acts as a simple anti-alias filter)
         for (let i = 0; i < input.length; i++) {
           this._acc += input[i];
           this._cnt++;
@@ -184,25 +337,34 @@ export class AudioPipeline {
           }
         }
 
+        // Deliver CHUNK_SAMPLES (512 samples = 32 ms at 16 kHz)
         while (this._pcm.length >= CHUNK_SAMPLES) {
           const samples = this._pcm.splice(0, CHUNK_SAMPLES);
           const int16Array = new Int16Array(samples);
           let sumSq = 0;
-          for (let i = 0; i < int16Array.length; i++) sumSq += int16Array[i] * int16Array[i];
+          for (let i = 0; i < int16Array.length; i++) {
+            sumSq += int16Array[i] * int16Array[i];
+          }
           const rms = Math.sqrt(sumSq / int16Array.length);
-          if (this.onAudioChunk) this.onAudioChunk(int16Array.buffer, rms);
+          const playbackRms = this.getPlaybackRms();
+          if (this.onAudioChunk) {
+            this.onAudioChunk(int16Array.buffer, rms, this.isPlaying, playbackRms);
+          }
         }
       };
 
-      this.micSource.connect(this.scriptNode);
+      this.micGainNode.connect(this.scriptNode);
       const silentGain = this.audioCtx.createGain();
       silentGain.gain.value = 0;
       this.scriptNode.connect(silentGain);
       silentGain.connect(this.audioCtx.destination);
 
-      console.log('[AUDIO] Mic stream processing active.');
+      console.log('[AUDIO] Mic stream processing active (16 kHz Int16, 32 ms chunks).');
     } catch (err) {
       this.stopMic();
+      if (this.onError) {
+        this.onError(err);
+      }
       throw err;
     } finally {
       this.micStarting = false;
@@ -214,6 +376,10 @@ export class AudioPipeline {
       try { this.scriptNode.disconnect(); } catch (e) { }
       this.scriptNode = null;
     }
+    if (this.micGainNode) {
+      try { this.micGainNode.disconnect(); } catch (e) { }
+      this.micGainNode = null;
+    }
     if (this.micSource) {
       try { this.micSource.disconnect(); } catch (e) { }
       this.micSource = null;
@@ -222,17 +388,20 @@ export class AudioPipeline {
       this.micStream.getTracks().forEach((track) => track.stop());
       this.micStream = null;
     }
+    this.activeTrack = null;
     this._pcm = [];
   }
 
   queueAudioChunk(arrayBuffer) {
     if (!this.playerCtx) return;
 
-    const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2); // Int16 needs even bytes
+    const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
     if (usableBytes < 2) return;
     const int16View = new Int16Array(arrayBuffer, 0, usableBytes / 2);
     const float32Data = new Float32Array(int16View.length);
-    for (let i = 0; i < int16View.length; i++) float32Data[i] = int16View[i] / 32768.0;
+    for (let i = 0; i < int16View.length; i++) {
+      float32Data[i] = int16View[i] / 32768.0;
+    }
 
     const audioBuffer = this.playerCtx.createBuffer(1, float32Data.length, 24000);
     audioBuffer.getChannelData(0).set(float32Data);
@@ -257,7 +426,6 @@ export class AudioPipeline {
     };
   }
 
-  // Instantly stops everything the robot is saying (including audio already queued)
   clear() {
     const sources = this.activeSources;
     this.activeSources = [];
@@ -306,6 +474,7 @@ export class AudioPipeline {
           micSum += norm * norm;
         }
         const micRms = Math.sqrt(micSum / micData.length);
+        // Expose normalized 0-1 live level
         if (this.onMicLevel) this.onMicLevel(Math.min(1, micRms * 5.5));
       }
 
@@ -316,6 +485,9 @@ export class AudioPipeline {
   }
 
   destroy() {
+    if (navigator.mediaDevices && navigator.mediaDevices.removeEventListener) {
+      navigator.mediaDevices.removeEventListener('devicechange', this._deviceChangeHandler);
+    }
     this.stopMic();
     this.clear();
     if (this.animFrameId) cancelAnimationFrame(this.animFrameId);

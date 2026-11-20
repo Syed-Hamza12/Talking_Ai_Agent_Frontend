@@ -1,31 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
 import RobotExperienceScene from './Robot.jsx';
-import { AudioPipeline, VoiceGate } from './audio.js';
+import { AudioPipeline, VoiceGate, DEFAULT_MIC_CONFIG, DEFAULT_GATE_CONFIG } from './audio.js';
 
 const MAX_STORED_HISTORY = 50;
 const MAX_INIT_HISTORY = 20;
 const STORAGE_KEY = 'expo_history';
 
 // ---------------------------------------------------------------
-// VOICE FILTER SETTINGS (loudness units: quiet room ~30-80, close speech ~1500-4000)
+// VOICE FILTER SETTINGS (Conservative, configurable noise gate)
 // ---------------------------------------------------------------
 const GATE = {
-  MIN_RMS: 500,          // anything quieter than this is never treated as speech
-  NOISE_MULT: 3,         // speech must be this many times louder than the room noise
-  MAX_THRESHOLD: 2500,   // threshold never goes above this, so a normal voice is always heard
-  MAX_FLOOR: 1000,
-  HANGOVER_CHUNKS: 4,    // keep sending ~1 s after speech so Gemini hears the pause and answers
-  PREROLL_CHUNKS: 2,     // also send the ~0.5 s before speech so the first word is not cut
+  ...DEFAULT_GATE_CONFIG,
   TAIL_GUARD_MS: 500,    // mic stays closed this long after the robot stops (echo fade-out)
 
-  // Interrupting the robot by voice. OFF = robot always finishes its short answer (most reliable).
-  // Turn ON only when you use a close microphone that is NOT the laptop's built-in mic.
+  // Preserved from existing milestone rules (to be addressed in Milestone 2)
   ALLOW_BARGE_IN: false,
   BARGE_MIN_RMS: 2500,
   BARGE_ECHO_MULT: 2.2,
   BARGE_CHUNKS: 3,
 };
-const DEBUG_GATE = false; // true = print loudness / threshold in the browser console
+const DEBUG_GATE = false;
 
 export default function App() {
   const [started, setStarted] = useState(false);
@@ -33,6 +27,17 @@ export default function App() {
   const [volumeLevel, setVolumeLevel] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
+
+  // Milestone 1 - Configurable microphone & devices state
+  const [audioDevices, setAudioDevices] = useState([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [echoCancellation, setEchoCancellation] = useState(true);
+  const [noiseSuppression, setNoiseSuppression] = useState(true);
+  const [autoGainControl, setAutoGainControl] = useState(false);
+  const [micSensitivity, setMicSensitivity] = useState(1.0);
+  const [gateEnabled, setGateEnabled] = useState(true);
+  const [micError, setMicError] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
 
   const wsRef = useRef(null);
   const pipelineRef = useRef(null);
@@ -67,8 +72,8 @@ export default function App() {
     } catch (e) { }
   };
 
-  // Called for every ~256 ms of microphone audio
-  const handleMicChunk = (buffer, rms) => {
+  // Called for every ~32 ms of microphone audio
+  const handleMicChunk = (buffer, rms, isAiPlaying, playbackRms) => {
     const ws = wsRef.current;
     const gate = gateRef.current;
     if (isMutedRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
@@ -76,32 +81,25 @@ export default function App() {
       return;
     }
 
-    const playing = isPlayingRef.current;
-    const now = Date.now();
-    // mic stays closed for the WHOLE reply (also during short pauses inside it), not only while sound plays
-    const replyInProgress = awaitingEndRef.current && now - awaitingSinceRef.current < 30000;
-    const busy = playing || replyInProgress || now - lastPlayEndRef.current < GATE.TAIL_GUARD_MS;
-    const r = gate.process(buffer, rms, busy, playing);
+    // Process chunk through conservative noise gate (full-duplex, no artificial speaker suppression)
+    const r = gate.process(buffer, rms);
 
     if (DEBUG_GATE) {
       console.log(
-        `[GATE] rms=${Math.round(rms)} threshold=${Math.round(gate.threshold())} floor=${Math.round(
+        `[GATE] rms=${Math.round(rms)} thresh=${Math.round(gate.threshold())} floor=${Math.round(
           gate.noiseFloor
-        )} busy=${busy} sent=${r.send.length}`
+        )} aiPlaying=${isAiPlaying} playbackRms=${playbackRms ? playbackRms.toFixed(3) : 0} sent=${r.send.length}`
       );
     }
 
-    if (r.bargeIn) {
-      pipelineRef.current?.clear();
-      awaitingEndRef.current = false;
-      lastPlayEndRef.current = 0; // reopen the mic immediately
-      ws.send(JSON.stringify({ type: 'barge_in' })); // tell server to drop the rest of the old reply
-      changeState('hearing');
-    }
     if (r.speaking && (robotStateRef.current === 'idle' || robotStateRef.current === 'thinking')) {
       changeState('hearing');
     }
-    for (const chunk of r.send) ws.send(chunk);
+
+    // Transmit all speech chunks (including pre-roll) directly to Gemini over WebSocket
+    for (const chunk of r.send) {
+      ws.send(chunk);
+    }
 
     if (r.gateClosed && robotStateRef.current === 'hearing') {
       changeState('thinking');
@@ -112,7 +110,22 @@ export default function App() {
     }
   };
 
-  // Keyboard (for staff only): R = new visitor, F = fullscreen
+  const loadAudioDevices = async () => {
+    if (pipelineRef.current) {
+      const devices = await pipelineRef.current.getAudioInputDevices();
+      setAudioDevices(devices);
+      // If currently selected device is no longer available in the device list, fall back to default
+      if (selectedDeviceId && !devices.some((d) => d.deviceId === selectedDeviceId)) {
+        console.warn('[AUDIO] Previously selected device was removed. Falling back to system default.');
+        setSelectedDeviceId('');
+        if (pipelineRef.current) {
+          pipelineRef.current.setMicConfig({ deviceId: '' }).catch(console.error);
+        }
+      }
+    }
+  };
+
+  // Keyboard: R = new visitor, F = fullscreen
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.repeat) return;
@@ -161,9 +174,12 @@ export default function App() {
           gateRef.current.reset();
           awaitingEndRef.current = false;
           try {
-            await pipelineRef.current?.startMic(); // safe to call again, repeats are ignored
+            await pipelineRef.current?.startMic();
+            await loadAudioDevices();
+            setMicError(null);
           } catch (err) {
             console.error('[AUDIO] Could not start microphone:', err);
+            setMicError(err.name === 'NotAllowedError' ? 'Microphone permission denied' : err.message);
           }
           changeState('idle');
         } else if (msg.type === 'user_text') {
@@ -179,7 +195,6 @@ export default function App() {
         } else if (msg.type === 'turn_end') {
           awaitingEndRef.current = false;
         } else if (msg.type === 'ignored') {
-          // visitor only said "acha / ok / hmm": robot stays quiet
           awaitingEndRef.current = false;
           if (!isPlayingRef.current) changeState('idle');
         } else if (msg.type === 'interrupted') {
@@ -196,9 +211,9 @@ export default function App() {
     };
 
     ws.onclose = (ev) => {
-      if (wsRef.current !== ws) return; // an older socket closing must not touch the new one
+      if (wsRef.current !== ws) return;
       changeState('offline');
-      if (ev && ev.code === 4000) return; // another browser window took over: stay offline, do not fight it
+      if (ev && ev.code === 4000) return;
       if (startedRef.current) {
         setTimeout(() => {
           if (startedRef.current) connectWebSocket();
@@ -210,9 +225,17 @@ export default function App() {
   const handleStart = async () => {
     setStarted(true);
     startedRef.current = true;
+    setMicError(null);
 
     if (!pipelineRef.current) {
       pipelineRef.current = new AudioPipeline({
+        micConfig: {
+          deviceId: selectedDeviceId,
+          echoCancellation,
+          noiseSuppression,
+          autoGainControl,
+          sensitivity: micSensitivity,
+        },
         onAudioChunk: handleMicChunk,
         onPlayStateChange: (isPlaying) => {
           isPlayingRef.current = isPlaying;
@@ -225,11 +248,72 @@ export default function App() {
         },
         onVolumeLevel: (lvl) => setVolumeLevel(lvl),
         onMicLevel: (micLvl) => setMicLevel(micLvl),
+        onDeviceChange: () => loadAudioDevices(),
+        onError: (err) => {
+          setMicError(err.name === 'NotAllowedError' ? 'Microphone permission denied' : err.message);
+        },
       });
     }
 
-    await pipelineRef.current.initAudioContexts();
+    try {
+      await pipelineRef.current.initAudioContexts();
+    } catch (e) {
+      console.warn('AudioContext init:', e);
+    }
     connectWebSocket();
+  };
+
+  const handleDeviceChange = async (e) => {
+    const deviceId = e.target.value;
+    setSelectedDeviceId(deviceId);
+    if (pipelineRef.current) {
+      try {
+        await pipelineRef.current.setMicConfig({ deviceId });
+        setMicError(null);
+      } catch (err) {
+        setMicError(err.message);
+      }
+    }
+  };
+
+  const handleAecToggle = async () => {
+    const nextVal = !echoCancellation;
+    setEchoCancellation(nextVal);
+    if (pipelineRef.current) {
+      await pipelineRef.current.setMicConfig({ echoCancellation: nextVal });
+    }
+  };
+
+  const handleNsToggle = async () => {
+    const nextVal = !noiseSuppression;
+    setNoiseSuppression(nextVal);
+    if (pipelineRef.current) {
+      await pipelineRef.current.setMicConfig({ noiseSuppression: nextVal });
+    }
+  };
+
+  const handleAgcToggle = async () => {
+    const nextVal = !autoGainControl;
+    setAutoGainControl(nextVal);
+    if (pipelineRef.current) {
+      await pipelineRef.current.setMicConfig({ autoGainControl: nextVal });
+    }
+  };
+
+  const handleSensitivityChange = (e) => {
+    const val = parseFloat(e.target.value);
+    setMicSensitivity(val);
+    if (pipelineRef.current) {
+      pipelineRef.current.setSensitivity(val);
+    }
+  };
+
+  const handleGateToggle = () => {
+    const next = !gateEnabled;
+    setGateEnabled(next);
+    if (gateRef.current) {
+      gateRef.current.updateConfig({ enabled: next });
+    }
   };
 
   const handleNewVisitor = () => {
@@ -264,6 +348,20 @@ export default function App() {
         </div>
 
         <div className="controls-group">
+          {/* Live Mic Level Meter */}
+          <div className="mic-meter-container" title={`Mic Input Level: ${Math.round(micLevel * 100)}%`}>
+            <span className="meter-label">MIC</span>
+            <div className="meter-bar-track">
+              <div
+                className="meter-bar-fill"
+                style={{
+                  width: `${Math.min(100, Math.round(micLevel * 100))}%`,
+                  backgroundColor: micLevel > 0.8 ? '#ef4444' : micLevel > 0.5 ? '#f59e0b' : '#10b981',
+                }}
+              />
+            </div>
+          </div>
+
           <div className={`state-pill ${robotState}`}>
             <span className="state-dot"></span>
             <span className="state-text">
@@ -284,6 +382,14 @@ export default function App() {
           </button>
 
           <button
+            className={`ctrl-btn ${showSettings ? 'active' : ''}`}
+            onClick={() => setShowSettings((prev) => !prev)}
+            title="Audio & Microphone Settings"
+          >
+            AUDIO SETTINGS
+          </button>
+
+          <button
             className="ctrl-btn"
             onClick={handleNewVisitor}
             title="Reset conversation for new visitor (Key: R)"
@@ -296,6 +402,79 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Audio & Mic Configuration Dropdown / Panel */}
+      {showSettings && (
+        <div className="audio-settings-panel">
+          <div className="settings-header">
+            <h4>Microphone Configuration</h4>
+            <button className="close-btn" onClick={() => setShowSettings(false)}>✕</button>
+          </div>
+
+          {micError && <div className="settings-error-banner">{micError}</div>}
+
+          <div className="settings-row">
+            <label>Device:</label>
+            <select value={selectedDeviceId} onChange={handleDeviceChange} className="settings-select">
+              <option value="">Default (Built-in Microphone)</option>
+              {audioDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label || `Microphone ${d.deviceId.slice(0, 5)}...`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="settings-row">
+            <label>Sensitivity: {micSensitivity.toFixed(1)}x</label>
+            <input
+              type="range"
+              min="0.5"
+              max="3.0"
+              step="0.1"
+              value={micSensitivity}
+              onChange={handleSensitivityChange}
+              className="settings-slider"
+            />
+          </div>
+
+          <div className="settings-row-toggles">
+            <button
+              className={`toggle-pill ${echoCancellation ? 'on' : ''}`}
+              onClick={handleAecToggle}
+            >
+              AEC: {echoCancellation ? 'ON' : 'OFF'}
+            </button>
+
+            <button
+              className={`toggle-pill ${noiseSuppression ? 'on' : ''}`}
+              onClick={handleNsToggle}
+            >
+              Noise Suppr: {noiseSuppression ? 'ON' : 'OFF'}
+            </button>
+
+            <button
+              className={`toggle-pill ${autoGainControl ? 'on' : ''}`}
+              onClick={handleAgcToggle}
+            >
+              AGC: {autoGainControl ? 'ON' : 'OFF'}
+            </button>
+
+            <button
+              className={`toggle-pill ${gateEnabled ? 'on' : ''}`}
+              onClick={handleGateToggle}
+            >
+              Gate: {gateEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {micError && !showSettings && (
+        <div className="mic-error-toast">
+          ⚠️ {micError}. Please check browser microphone permissions or device connection.
+        </div>
+      )}
 
       {!started && (
         <div className="start-overlay" onClick={handleStart}>
