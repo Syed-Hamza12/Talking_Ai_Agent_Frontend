@@ -48,6 +48,16 @@ export default function App() {
   const [noiseFloorVal, setNoiseFloorVal] = useState(30);
   const [gateOpenVal, setGateOpenVal] = useState(false);
   const [rawMicRmsVal, setRawMicRmsVal] = useState(0);
+  const [playbackDiagVal, setPlaybackDiagVal] = useState({
+    totalReceived: 0,
+    totalScheduled: 0,
+    totalCompleted: 0,
+    pendingChunks: 0,
+    queuedBytes: 0,
+    maxObservedQueueBytes: 0,
+    droppedOnOverflow: 0,
+    invalidatedOnGeneration: 0,
+  });
 
   // Milestone 7.2.1 - Browser Session Isolation state
   const isResetPendingRef = useRef(false);
@@ -109,6 +119,20 @@ export default function App() {
       setRawMicRmsVal(Math.round(rms));
       setNoiseFloorVal(Math.round(gate.noiseFloor));
       setGateOpenVal(r.speaking || gate.hangover > 0);
+
+      const diag = pipelineRef.current?.getPlaybackDiagnostics();
+      if (diag) {
+        setPlaybackDiagVal({
+          totalReceived: diag.totalReceivedChunks,
+          totalScheduled: diag.totalScheduledChunks,
+          totalCompleted: diag.totalCompletedChunks,
+          pendingChunks: diag.currentPendingChunks,
+          queuedBytes: diag.currentQueuedBytes,
+          maxObservedQueueBytes: diag.maxObservedQueueBytes,
+          droppedOnOverflow: diag.droppedOnOverflow,
+          invalidatedOnGeneration: diag.invalidatedOnGeneration,
+        });
+      }
     }
 
     if (DEBUG_GATE) {
@@ -264,6 +288,7 @@ export default function App() {
           setLiveTranscript('');
         } else if (msg.type === 'turn_end') {
           awaitingEndRef.current = false;
+          pipelineRef.current?.logTurnSummary('turn_end');
         } else if (msg.type === 'ignored') {
           awaitingEndRef.current = false;
           if (!isPlayingRef.current) changeState('idle');
@@ -626,6 +651,20 @@ export default function App() {
               <span className="hud-card-label">Audio DSP (AEC / NS)</span>
               <span className="hud-card-value" style={{ fontSize: 11 }}>
                 AEC: {echoCancellation ? 'ON' : 'OFF'} | NS: {noiseSuppression ? 'ON' : 'OFF'}
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">Playback Queue (Lossless)</span>
+              <span className="hud-card-value" style={{ fontSize: 11 }}>
+                Rx: {playbackDiagVal.totalReceived} | Sched: {playbackDiagVal.totalScheduled} | Done: {playbackDiagVal.totalCompleted}
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">Queue Memory / Dropped</span>
+              <span className="hud-card-value" style={{ fontSize: 11 }}>
+                {Math.round(playbackDiagVal.queuedBytes / 1024)} KB ({playbackDiagVal.pendingChunks} p) | Drop: {playbackDiagVal.droppedOnOverflow} | Inv: {playbackDiagVal.invalidatedOnGeneration}
               </span>
             </div>
           </div>

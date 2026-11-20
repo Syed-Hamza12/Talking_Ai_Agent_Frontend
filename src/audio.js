@@ -134,8 +134,29 @@ export class AudioPipeline {
     this.playbackGeneration = 0; // Monotonic generation ID for playback turn isolation
     this.queuedBytesCount = 0;
     this.maxLookaheadSec = 1.5; // Max allowable scheduled audio buffer ahead of currentTime
-    this.maxQueuedBytes = 131072; // Hard queue memory limit (128 KB ~ 2.73s of 24kHz 16-bit mono)
-    this.maxPendingChunks = 50; // Hard limit on pending unscheduled chunks
+    // M7.4.4: Bounded lossless playback queue configuration
+    // 24 kHz 16-bit mono PCM = 48,000 bytes/sec.
+    // 4 MB holds ~87 seconds of continuous audio response without mid-turn chunk eviction.
+    this.maxQueuedBytes = 4194304; // 4 MB safety ceiling
+    this.maxPendingChunks = 2000;  // 2,000 chunks safety ceiling (~60-120s of responses)
+
+    // M7.4.4 / M7.4.5: Focused playback diagnostics counters & turn instrumentation
+    this.diagnostics = {
+      totalReceivedChunks: 0,
+      totalScheduledChunks: 0,
+      totalCompletedChunks: 0,
+      rejectedChunks: 0,
+      droppedOnOverflow: 0,
+      invalidatedOnGeneration: 0,
+      maxObservedQueueBytes: 0,
+      maxObservedPendingChunks: 0,
+      overflowEvents: 0,
+      lastRejectionReason: null,
+      turnReceivedBytes: 0,
+      turnScheduledDurationSec: 0,
+      turnCount: 0,
+      underrunEvents: 0,
+    };
 
     this._deviceChangeHandler = () => {
       if (this.onDeviceChange) this.onDeviceChange();
@@ -428,24 +449,34 @@ export class AudioPipeline {
   queueAudioChunk(arrayBuffer, targetGeneration = null) {
     if (!this.playerCtx) return;
 
+    this.diagnostics.totalReceivedChunks++;
+
     // Check generation ownership: if chunk was targeted to an older interrupted generation, drop it
     if (targetGeneration !== null && targetGeneration !== this.playbackGeneration) {
+      this.diagnostics.invalidatedOnGeneration++;
+      this.diagnostics.lastRejectionReason = `Stale generation: target ${targetGeneration} !== active ${this.playbackGeneration}`;
       return;
     }
 
     const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
-    if (usableBytes < 2) return;
+    if (usableBytes < 2) {
+      this.diagnostics.rejectedChunks++;
+      this.diagnostics.lastRejectionReason = `Invalid byte length: ${arrayBuffer.byteLength}`;
+      return;
+    }
 
-    // Memory guard: enforce hard queue limit
+    this.diagnostics.turnReceivedBytes += usableBytes;
+
+    // M7.4.4: Bounded lossless queue protection.
+    // NEVER evict the oldest pending chunk (no .shift() on overflow).
+    // If the safety ceiling (4 MB) is ever reached, reject new incoming chunks at the boundary
+    // rather than destroying the integrity of already queued in-order speech.
     if (this.queuedBytesCount + usableBytes > this.maxQueuedBytes || this.pendingAudioBuffers.length >= this.maxPendingChunks) {
-      if (this.pendingAudioBuffers.length > 0) {
-        const dropped = this.pendingAudioBuffers.shift();
-        this.queuedBytesCount = Math.max(0, this.queuedBytesCount - dropped.byteLength);
-        console.warn(`[AUDIO PLAYBACK] Hard queue limit exceeded (${this.queuedBytesCount} bytes, ${this.pendingAudioBuffers.length} pending chunks). Dropped oldest unscheduled chunk.`);
-      } else {
-        console.warn(`[AUDIO PLAYBACK] Hard queue limit exceeded without pending chunks. Dropping incoming chunk.`);
-        return;
-      }
+      this.diagnostics.droppedOnOverflow++;
+      this.diagnostics.overflowEvents++;
+      this.diagnostics.lastRejectionReason = `Safety queue ceiling exceeded (${this.queuedBytesCount} bytes, ${this.pendingAudioBuffers.length} pending chunks)`;
+      console.warn(`[AUDIO PLAYBACK] ${this.diagnostics.lastRejectionReason}. Rejected incoming chunk to preserve queued audio integrity.`);
+      return;
     }
 
     const int16View = new Int16Array(arrayBuffer, 0, usableBytes / 2);
@@ -459,7 +490,9 @@ export class AudioPipeline {
       audioBuffer = this.playerCtx.createBuffer(1, float32Data.length, 24000);
       audioBuffer.getChannelData(0).set(float32Data);
     } catch (e) {
-      console.warn('[AUDIO PLAYBACK] Failed to create AudioBuffer:', e.message);
+      this.diagnostics.rejectedChunks++;
+      this.diagnostics.lastRejectionReason = `Failed to create AudioBuffer: ${e.message}`;
+      console.warn('[AUDIO PLAYBACK]', this.diagnostics.lastRejectionReason);
       return;
     }
 
@@ -478,6 +511,14 @@ export class AudioPipeline {
         generation: this.playbackGeneration,
       });
       this.queuedBytesCount += usableBytes;
+
+      if (this.queuedBytesCount > this.diagnostics.maxObservedQueueBytes) {
+        this.diagnostics.maxObservedQueueBytes = this.queuedBytesCount;
+      }
+      if (this.pendingAudioBuffers.length > this.diagnostics.maxObservedPendingChunks) {
+        this.diagnostics.maxObservedPendingChunks = this.pendingAudioBuffers.length;
+      }
+
       this._setPlaying(true);
       return;
     }
@@ -486,7 +527,10 @@ export class AudioPipeline {
   }
 
   _scheduleBuffer(audioBuffer, usableBytes, generation) {
-    if (!this.playerCtx || generation !== this.playbackGeneration) return;
+    if (!this.playerCtx || generation !== this.playbackGeneration) {
+      this.diagnostics.invalidatedOnGeneration++;
+      return;
+    }
 
     const source = this.playerCtx.createBufferSource();
     source.buffer = audioBuffer;
@@ -500,13 +544,22 @@ export class AudioPipeline {
     try {
       source.start(this.nextPlayTime);
       this.nextPlayTime += audioBuffer.duration;
+      this.diagnostics.turnScheduledDurationSec += audioBuffer.duration;
     } catch (e) {
-      console.warn('[AUDIO PLAYBACK] Failed to start buffer source:', e.message);
+      this.diagnostics.rejectedChunks++;
+      this.diagnostics.lastRejectionReason = `Failed to start buffer source: ${e.message}`;
+      console.warn('[AUDIO PLAYBACK]', this.diagnostics.lastRejectionReason);
       return;
     }
 
     this.activeSources.push(source);
     this.queuedBytesCount += usableBytes;
+    this.diagnostics.totalScheduledChunks++;
+
+    if (this.queuedBytesCount > this.diagnostics.maxObservedQueueBytes) {
+      this.diagnostics.maxObservedQueueBytes = this.queuedBytesCount;
+    }
+
     this._setPlaying(true);
 
     source.onended = () => {
@@ -516,6 +569,7 @@ export class AudioPipeline {
       const idx = this.activeSources.indexOf(source);
       if (idx !== -1) this.activeSources.splice(idx, 1);
       this.queuedBytesCount = Math.max(0, this.queuedBytesCount - usableBytes);
+      this.diagnostics.totalCompletedChunks++;
 
       // Drain any pending buffers that now fit within the lookahead window
       this._drainPendingBuffers();
@@ -545,6 +599,7 @@ export class AudioPipeline {
         this._scheduleBuffer(item.audioBuffer, item.byteLength, item.generation);
       } else {
         this.queuedBytesCount = Math.max(0, this.queuedBytesCount - item.byteLength);
+        this.diagnostics.invalidatedOnGeneration++;
       }
     }
   }
@@ -552,9 +607,15 @@ export class AudioPipeline {
   clear() {
     this.playbackGeneration++; // Monotonically advance generation ID to invalidate any stale chunks or callbacks
     const sources = this.activeSources;
+    const pendingCount = this.pendingAudioBuffers.length;
+    if (pendingCount > 0) {
+      this.diagnostics.invalidatedOnGeneration += pendingCount;
+    }
     this.activeSources = [];
     this.pendingAudioBuffers = [];
     this.queuedBytesCount = 0;
+    this.diagnostics.turnReceivedBytes = 0;
+    this.diagnostics.turnScheduledDurationSec = 0;
 
     for (const src of sources) {
       try {
@@ -569,6 +630,38 @@ export class AudioPipeline {
     }
     this._setPlaying(false);
     if (this.onVolumeLevel) this.onVolumeLevel(0);
+  }
+
+  getPlaybackDiagnostics() {
+    return {
+      ...this.diagnostics,
+      currentPendingChunks: this.pendingAudioBuffers.length,
+      currentActiveSources: this.activeSources.length,
+      currentQueuedBytes: this.queuedBytesCount,
+      playbackGeneration: this.playbackGeneration,
+      isPlaying: this.isPlaying,
+      lookaheadRemainingSec: this.playerCtx ? Math.max(0, this.nextPlayTime - this.playerCtx.currentTime) : 0,
+      audioCtxState: this.playerCtx ? this.playerCtx.state : 'uninitialized',
+      currentTime: this.playerCtx ? this.playerCtx.currentTime : 0,
+      nextPlayTime: this.nextPlayTime,
+    };
+  }
+
+  logTurnSummary(turnLabel = '') {
+    const diag = this.getPlaybackDiagnostics();
+    console.log(
+      `[PLAYBACK TURN SUMMARY${turnLabel ? ' - ' + turnLabel : ''}] ` +
+      `Rx: ${diag.totalReceivedChunks} chunks (${diag.turnReceivedBytes} bytes) | ` +
+      `Sched: ${diag.totalScheduledChunks} chunks (${diag.turnScheduledDurationSec.toFixed(2)}s) | ` +
+      `Done: ${diag.totalCompletedChunks} chunks | ` +
+      `Pending: ${diag.currentPendingChunks} chunks (${diag.currentQueuedBytes} bytes) | ` +
+      `Dropped: ${diag.droppedOnOverflow} | Inv: ${diag.invalidatedOnGeneration} | ` +
+      `MaxBytes: ${diag.maxObservedQueueBytes} | CtxState: ${diag.audioCtxState}`
+    );
+    // Reset turn accumulators for the next turn
+    this.diagnostics.turnReceivedBytes = 0;
+    this.diagnostics.turnScheduledDurationSec = 0;
+    this.diagnostics.turnCount++;
   }
 
   _setPlaying(val) {
