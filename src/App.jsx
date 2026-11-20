@@ -39,6 +39,21 @@ export default function App() {
   const [micError, setMicError] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
 
+  // Milestone 7.2 - Operator Diagnostics HUD state
+  const [showHud, setShowHud] = useState(false);
+  const [wsStatus, setWsStatus] = useState('disconnected'); // disconnected, connecting, connected, ready, reconnecting, reset_pending, error
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [lastTurnUserText, setLastTurnUserText] = useState('');
+  const [lastTurnAiText, setLastTurnAiText] = useState('');
+  const [noiseFloorVal, setNoiseFloorVal] = useState(30);
+  const [gateOpenVal, setGateOpenVal] = useState(false);
+  const [rawMicRmsVal, setRawMicRmsVal] = useState(0);
+
+  // Milestone 7.2.1 - Browser Session Isolation state
+  const isResetPendingRef = useRef(false);
+  const currentResetRequestIdRef = useRef(null);
+  const clientSessionEpochRef = useRef(0);
+
   const wsRef = useRef(null);
   const pipelineRef = useRef(null);
   const isPlayingRef = useRef(false);
@@ -72,17 +87,29 @@ export default function App() {
     } catch (e) { }
   };
 
+  const lastHudUpdateRef = useRef(0);
+
   // Called for every ~32 ms of microphone audio
   const handleMicChunk = (buffer, rms, isAiPlaying, playbackRms) => {
     const ws = wsRef.current;
     const gate = gateRef.current;
-    if (isMutedRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+    // Milestone 7.2.1: Discard microphone chunks while reset is pending
+    if (isMutedRef.current || isResetPendingRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
       gate.reset();
       return;
     }
 
     // Process chunk through conservative noise gate (full-duplex, no artificial speaker suppression)
     const r = gate.process(buffer, rms);
+
+    // Throttle HUD diagnostics updates to ~150 ms to avoid React render bloat
+    const now = Date.now();
+    if (now - lastHudUpdateRef.current > 150) {
+      lastHudUpdateRef.current = now;
+      setRawMicRmsVal(Math.round(rms));
+      setNoiseFloorVal(Math.round(gate.noiseFloor));
+      setGateOpenVal(r.speaking || gate.hangover > 0);
+    }
 
     if (DEBUG_GATE) {
       console.log(
@@ -149,8 +176,10 @@ export default function App() {
     const ws = new WebSocket(`${protocol}//${window.location.host}/live`);
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
+    setWsStatus('connecting');
 
     ws.onopen = () => {
+      setWsStatus('connected');
       changeState('idle');
       let savedHistory = [];
       try {
@@ -160,7 +189,12 @@ export default function App() {
     };
 
     ws.onmessage = async (event) => {
+      // Milestone 7.2.1: Discard any binary audio if reset is pending
       if (event.data instanceof ArrayBuffer) {
+        if (isResetPendingRef.current) {
+          console.log('[RESET BARRIER] Discarding in-flight binary audio during reset_pending');
+          return;
+        }
         if (!awaitingEndRef.current) {
           awaitingEndRef.current = true;
           awaitingSinceRef.current = Date.now();
@@ -170,7 +204,39 @@ export default function App() {
       }
       try {
         const msg = JSON.parse(event.data);
+
+        // Milestone 7.2.1: Handle session_reset_ack boundary
+        if (msg.type === 'session_reset_ack') {
+          console.log(`[RESET BARRIER] Received session_reset_ack (requestId: ${msg.requestId}, gen: ${msg.sessionGeneration})`);
+          if (msg.requestId === currentResetRequestIdRef.current) {
+            isResetPendingRef.current = false;
+            currentResetRequestIdRef.current = null;
+            clientSessionEpochRef.current++;
+            setWsStatus('ready');
+            changeState('idle');
+          }
+          return;
+        }
+
+        if (msg.type === 'session_reset_failed') {
+          console.error(`[RESET BARRIER] session_reset_failed: ${msg.error}`);
+          if (msg.requestId === currentResetRequestIdRef.current) {
+            isResetPendingRef.current = false;
+            currentResetRequestIdRef.current = null;
+            setWsStatus('error');
+            changeState('offline');
+          }
+          return;
+        }
+
+        // Milestone 7.2.1: Discard stale visitor-specific transcript/turn events while reset is pending
+        if (isResetPendingRef.current) {
+          console.log(`[RESET BARRIER] Discarding in-flight message of type "${msg.type}" during reset_pending`);
+          return;
+        }
+
         if (msg.type === 'ready') {
+          setWsStatus('ready');
           gateRef.current.reset();
           awaitingEndRef.current = false;
           try {
@@ -184,6 +250,7 @@ export default function App() {
           changeState('idle');
         } else if (msg.type === 'user_text') {
           if (robotStateRef.current !== 'speaking') changeState('hearing');
+          setLiveTranscript((prev) => (prev ? prev + ' ' + msg.text : msg.text));
         } else if (msg.type === 'ai_text') {
           if (!awaitingEndRef.current) {
             awaitingEndRef.current = true;
@@ -192,6 +259,9 @@ export default function App() {
           if (!isPlayingRef.current) changeState('thinking');
         } else if (msg.type === 'turn_complete') {
           saveTurnToHistory(msg.userText, msg.aiText);
+          setLastTurnUserText(msg.userText || '');
+          setLastTurnAiText(msg.aiText || '');
+          setLiveTranscript('');
         } else if (msg.type === 'turn_end') {
           awaitingEndRef.current = false;
         } else if (msg.type === 'ignored') {
@@ -203,6 +273,7 @@ export default function App() {
           lastPlayEndRef.current = 0;
           changeState('hearing');
         } else if (msg.type === 'reconnecting') {
+          setWsStatus('reconnecting');
           gateRef.current.reset();
           awaitingEndRef.current = false;
           changeState('offline');
@@ -212,6 +283,7 @@ export default function App() {
 
     ws.onclose = (ev) => {
       if (wsRef.current !== ws) return;
+      setWsStatus('disconnected');
       changeState('offline');
       if (ev && ev.code === 4000) return;
       if (startedRef.current) {
@@ -219,6 +291,10 @@ export default function App() {
           if (startedRef.current) connectWebSocket();
         }, 1500);
       }
+    };
+
+    ws.onerror = () => {
+      setWsStatus('error');
     };
   };
 
@@ -317,10 +393,26 @@ export default function App() {
   };
 
   const handleNewVisitor = () => {
+    // Generate unique request ID for session isolation barrier
+    const requestId = 'rst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    currentResetRequestIdRef.current = requestId;
+    isResetPendingRef.current = true;
+    setWsStatus('reset_pending');
+    changeState('idle');
+
     localStorage.removeItem(STORAGE_KEY);
     pipelineRef.current?.clear();
     gateRef.current.reset();
-    if (wsRef.current) wsRef.current.close();
+    setLiveTranscript('');
+    setLastTurnUserText('');
+    setLastTurnAiText('');
+    awaitingEndRef.current = false;
+
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'reset_session', requestId }));
+    } else if (wsRef.current) {
+      wsRef.current.close();
+    }
   };
 
   const toggleMute = () => setIsMuted((prev) => !prev);
@@ -387,6 +479,14 @@ export default function App() {
             title="Audio & Microphone Settings"
           >
             AUDIO SETTINGS
+          </button>
+
+          <button
+            className={`ctrl-btn hud-btn ${showHud ? 'active' : ''}`}
+            onClick={() => setShowHud((prev) => !prev)}
+            title="Toggle Operator Diagnostics HUD"
+          >
+            OPERATOR HUD
           </button>
 
           <button
@@ -474,6 +574,91 @@ export default function App() {
         <div className="mic-error-toast">
           ⚠️ {micError}. Please check browser microphone permissions or device connection.
         </div>
+      )}
+
+      {/* Operator Diagnostics HUD Overlay */}
+      {showHud && (
+        <aside className="operator-hud-panel" aria-label="Operator Diagnostics">
+          <div className="hud-header">
+            <h3><span>⚡</span> STALL OPERATOR DIAGNOSTICS</h3>
+            <button className="close-btn" onClick={() => setShowHud(false)}>✕</button>
+          </div>
+
+          <div className="hud-grid">
+            <div className="hud-card">
+              <span className="hud-card-label">WebSocket Status</span>
+              <span className="hud-card-value">
+                <span className={`hud-pill ${wsStatus}`}>{wsStatus}</span>
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">AI Receptionist State</span>
+              <span className="hud-card-value">
+                <span className={`hud-pill ${robotState}`}>{robotState}</span>
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">Microphone Device</span>
+              <span className="hud-card-value" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {isMuted ? 'MUTED' : (selectedDeviceId ? (audioDevices.find(d => d.deviceId === selectedDeviceId)?.label || 'External USB Mic') : 'System Default')}
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">Mic RMS / Noise Floor</span>
+              <span className="hud-card-value">
+                {rawMicRmsVal} / {noiseFloorVal}
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">Voice Gate State</span>
+              <span className="hud-card-value">
+                <span className={`hud-pill ${gateOpenVal ? 'hearing' : 'offline'}`}>
+                  {gateOpenVal ? 'GATE OPEN' : 'CLOSED'}
+                </span>
+              </span>
+            </div>
+
+            <div className="hud-card">
+              <span className="hud-card-label">Audio DSP (AEC / NS)</span>
+              <span className="hud-card-value" style={{ fontSize: 11 }}>
+                AEC: {echoCancellation ? 'ON' : 'OFF'} | NS: {noiseSuppression ? 'ON' : 'OFF'}
+              </span>
+            </div>
+          </div>
+
+          <div className="hud-transcription-box">
+            <span className="hud-card-label">Live Visitor Speech (Incoming ASR)</span>
+            <div className={`hud-transcription-content ${/[\u0600-\u06FF]/.test(liveTranscript) ? 'urdu' : ''}`}>
+              {liveTranscript ? (
+                <span><strong>Visitor: </strong>{liveTranscript}</span>
+              ) : (
+                <span style={{ color: '#64748b', fontStyle: 'italic' }}>Listening for visitor speech...</span>
+              )}
+            </div>
+          </div>
+
+          {lastTurnUserText && (
+            <div className="hud-transcription-box" style={{ background: 'rgba(30, 41, 59, 0.45)' }}>
+              <span className="hud-card-label">Last Answered Turn</span>
+              <div className="hud-transcription-content" style={{ maxHeight: 70 }}>
+                <p style={{ color: '#93c5fd' }}><strong>Q:</strong> {lastTurnUserText}</p>
+                <p style={{ color: '#86efac', marginTop: 4 }}><strong>A:</strong> {lastTurnAiText || '—'}</p>
+              </div>
+            </div>
+          )}
+
+          <button
+            className="hud-touch-reset-btn"
+            onClick={handleNewVisitor}
+            title="Purge session memory and ready for next visitor"
+          >
+            🔄 NEW VISITOR SESSION RESET
+          </button>
+        </aside>
       )}
 
       {!started && (

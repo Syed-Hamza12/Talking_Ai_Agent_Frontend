@@ -411,3 +411,158 @@ body::before {
   pointer-events: none;
   z-index: 10;
 }
+
+/* ============================================================== */
+/* OPERATOR DIAGNOSTICS HUD (Milestone 7.2)                       */
+/* ============================================================== */
+.hud-btn {
+  background: rgba(2, 132, 199, 0.1);
+  border: 1px solid rgba(2, 132, 199, 0.4);
+  color: #0284c7;
+  font-weight: 700;
+}
+
+.hud-btn.active {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #0284c7;
+}
+
+.operator-hud-panel {
+  position: absolute;
+  bottom: 24px;
+  right: 36px;
+  width: 440px;
+  max-width: calc(100vw - 72px);
+  max-height: calc(100vh - 120px);
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  border-radius: 16px;
+  padding: 18px 20px;
+  z-index: 50;
+  backdrop-filter: blur(16px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+  overflow-y: auto;
+}
+
+.hud-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.6);
+  padding-bottom: 8px;
+}
+
+.hud-header h3 {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  color: #38bdf8;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.hud-card {
+  background: rgba(30, 41, 59, 0.6);
+  border: 1px solid rgba(51, 65, 85, 0.6);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hud-card-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: #94a3b8;
+  letter-spacing: 0.6px;
+}
+
+.hud-card-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-pill {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.hud-pill.connected { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; }
+.hud-pill.ready { background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid #10b981; }
+.hud-pill.connecting { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+.hud-pill.reconnecting { background: rgba(245, 158, 11, 0.25); color: #fbbf24; border: 1px solid #f59e0b; }
+.hud-pill.disconnected, .hud-pill.offline { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
+.hud-pill.speaking { background: rgba(2, 132, 199, 0.25); color: #38bdf8; border: 1px solid #0284c7; }
+.hud-pill.hearing { background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid #10b981; }
+.hud-pill.thinking { background: rgba(147, 51, 234, 0.25); color: #c084fc; border: 1px solid #9333ea; }
+
+.hud-transcription-box {
+  background: rgba(30, 41, 59, 0.7);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hud-transcription-content {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #e2e8f0;
+  max-height: 90px;
+  overflow-y: auto;
+  font-family: inherit;
+  word-break: break-word;
+}
+
+.hud-transcription-content.urdu {
+  direction: rtl;
+  text-align: right;
+  font-size: 15px;
+}
+
+.hud-touch-reset-btn {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
+  border: none;
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
+  transition: all 0.2s ease;
+  text-transform: uppercase;
+}
+
+.hud-touch-reset-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(2, 132, 199, 0.45);
+}
+
+.hud-touch-reset-btn:active {
+  transform: translateY(1px);
+}

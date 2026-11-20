@@ -464,7 +464,8 @@ export class AudioPipeline {
     }
 
     const currentTime = this.playerCtx.currentTime;
-    if (this.nextPlayTime < currentTime) {
+    // Resynchronize nextPlayTime if it fell behind or if both active and pending queues are empty
+    if (this.nextPlayTime < currentTime || (this.activeSources.length === 0 && this.pendingAudioBuffers.length === 0)) {
       this.nextPlayTime = currentTime;
     }
 
