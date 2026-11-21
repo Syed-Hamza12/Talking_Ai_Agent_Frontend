@@ -1,459 +1,305 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import RobotExperienceScene from './Robot.jsx';
-import { AudioPipeline, VoiceGate, DEFAULT_MIC_CONFIG, DEFAULT_GATE_CONFIG } from './audio.js';
 
-const MAX_STORED_HISTORY = 50;
-const MAX_INIT_HISTORY = 20;
-const STORAGE_KEY = 'expo_history';
+// ---------------------------------------------------------------------------
+// The browser does NO audio any more. Python (voice_chat.py) owns mic, speaker,
+// echo cancellation and Gemini. This page only:
+//   - shows the robot animation from the state Python sends
+//   - lets the operator change settings / send commands
+// Override the address with VITE_PY_WS in .env, e.g. VITE_PY_WS=ws://192.168.1.20:8765
+// ---------------------------------------------------------------------------
+const WS_URL =
+  (import.meta.env && import.meta.env.VITE_PY_WS) ||
+  `ws://${window.location.hostname || 'localhost'}:8765`;
 
-// ---------------------------------------------------------------
-// VOICE FILTER SETTINGS (Conservative, configurable noise gate)
-// ---------------------------------------------------------------
-const GATE = {
-  ...DEFAULT_GATE_CONFIG,
-  TAIL_GUARD_MS: 500,    // mic stays closed this long after the robot stops (echo fade-out)
-
-  // Preserved from existing milestone rules (to be addressed in Milestone 2)
-  ALLOW_BARGE_IN: false,
-  BARGE_MIN_RMS: 2500,
-  BARGE_ECHO_MULT: 2.2,
-  BARGE_CHUNKS: 3,
+const STATE_LABEL = {
+  idle: 'Listening',
+  hearing: 'Hearing Visitor',
+  thinking: 'Thinking',
+  speaking: 'Speaking',
+  offline: 'Reconnecting',
 };
-const DEBUG_GATE = false;
+
+const TOAST_TEXT = {
+  barge_in: 'Visitor interrupted the AI',
+  manual_interrupt: 'AI stopped',
+  interrupted: 'AI interrupted',
+  ignored_backchannel: 'Ignored a short acknowledgement',
+};
+
+// sqrt scale so quiet and loud levels are both visible on the meter
+const pos = (v) => Math.min(100, Math.sqrt(Math.max(0, v) / 4000) * 100);
+
+// Live level meter with threshold markers (the main tuning tool for a noisy hall)
+function ThresholdMeter({ levelsRef }) {
+  const fillRef = useRef(null);
+  const thrRef = useRef(null);
+  const bargeRef = useRef(null);
+  const floorRef = useRef(null);
+
+  useEffect(() => {
+    let id;
+    const loop = () => {
+      const r = levelsRef.current.raw;
+      if (fillRef.current) {
+        fillRef.current.style.width = `${pos(r.rms)}%`;
+        fillRef.current.style.background = r.gate ? '#9333ea' : '#38bdf8';
+      }
+      if (thrRef.current) thrRef.current.style.left = `${pos(r.thr)}%`;
+      if (bargeRef.current) bargeRef.current.style.left = `${pos(r.barge_thr)}%`;
+      if (floorRef.current) floorRef.current.style.left = `${pos(r.floor)}%`;
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, [levelsRef]);
+
+  return (
+    <div className="threshold-meter-wrap">
+      <div className="threshold-meter">
+        <div ref={fillRef} className="tm-fill" />
+        <div ref={floorRef} className="tm-mark floor" title="Background noise" />
+        <div ref={thrRef} className="tm-mark thr" title="Voice threshold" />
+        <div ref={bargeRef} className="tm-mark barge" title="Interrupt threshold" />
+      </div>
+      <div className="tm-legend">
+        <span><i className="dot floor" />noise</span>
+        <span><i className="dot thr" />voice starts</span>
+        <span><i className="dot barge" />interrupt AI</span>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
-  const [started, setStarted] = useState(false);
-  const [robotState, setRobotState] = useState('offline'); // idle, hearing, thinking, speaking, offline
-  const [volumeLevel, setVolumeLevel] = useState(0);
-  const [micLevel, setMicLevel] = useState(0);
-  const [isMuted, setIsMuted] = useState(false);
-
-  // Milestone 1 - Configurable microphone & devices state
-  const [audioDevices, setAudioDevices] = useState([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState('');
-  const [echoCancellation, setEchoCancellation] = useState(true);
-  const [noiseSuppression, setNoiseSuppression] = useState(true);
-  const [autoGainControl, setAutoGainControl] = useState(false);
-  const [micSensitivity, setMicSensitivity] = useState(1.0);
-  const [gateEnabled, setGateEnabled] = useState(true);
-  const [micError, setMicError] = useState(null);
+  const [link, setLink] = useState('connecting'); // browser <-> python: connecting | connected | disconnected
+  const [conn, setConn] = useState('connecting'); // python <-> gemini
+  const [robotState, setRobotState] = useState('offline');
+  const [muted, setMuted] = useState(false);
+  const [settings, setSettings] = useState({});
+  const [schema, setSchema] = useState([]);
+  const [info, setInfo] = useState({});
+  const [liveUser, setLiveUser] = useState('');
+  const [liveAi, setLiveAi] = useState('');
+  const [lastTurn, setLastTurn] = useState({ user: '', ai: '' });
+  const [toast, setToast] = useState('');
   const [showSettings, setShowSettings] = useState(false);
-
-  // Milestone 7.2 - Operator Diagnostics HUD state
   const [showHud, setShowHud] = useState(false);
-  const [wsStatus, setWsStatus] = useState('disconnected'); // disconnected, connecting, connected, ready, reconnecting, reset_pending, error
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [lastTurnUserText, setLastTurnUserText] = useState('');
-  const [lastTurnAiText, setLastTurnAiText] = useState('');
-  const [noiseFloorVal, setNoiseFloorVal] = useState(30);
-  const [gateOpenVal, setGateOpenVal] = useState(false);
-  const [rawMicRmsVal, setRawMicRmsVal] = useState(0);
-  const [playbackDiagVal, setPlaybackDiagVal] = useState({
-    totalReceived: 0,
-    totalScheduled: 0,
-    totalCompleted: 0,
-    pendingChunks: 0,
-    queuedBytes: 0,
-    maxObservedQueueBytes: 0,
-    droppedOnOverflow: 0,
-    invalidatedOnGeneration: 0,
-  });
-
-  // Milestone 7.2.1 - Browser Session Isolation state
-  const isResetPendingRef = useRef(false);
-  const currentResetRequestIdRef = useRef(null);
-  const clientSessionEpochRef = useRef(0);
+  const [hud, setHud] = useState({ rms: 0, floor: 0, thr: 0, far: 0, gate: false, ai_active: false, r_est: 0, underruns: 0 });
 
   const wsRef = useRef(null);
-  const pipelineRef = useRef(null);
-  const isPlayingRef = useRef(false);
-  const lastPlayEndRef = useRef(0);
-  const isMutedRef = useRef(false);
-  const robotStateRef = useRef('offline');
-  const startedRef = useRef(false);
-  const thinkingTimerRef = useRef(null);
-  const awaitingEndRef = useRef(false);   // Gemini is still producing a reply
-  const awaitingSinceRef = useRef(0);
-  const gateRef = useRef(null);
-  if (!gateRef.current) gateRef.current = new VoiceGate(GATE);
+  const meterFillRef = useRef(null);
+  const lastEditRef = useRef(0);
+  const lastHudRef = useRef(0);
+  const toastTimerRef = useRef(null);
+  // Levels live in a ref (NOT state) so 20 updates/second never re-render React or the 3D scene.
+  const levelsRef = useRef({
+    ai: 0, mic: 0, tAi: 0, tMic: 0,
+    raw: { rms: 0, thr: 0, barge_thr: 0, floor: 0, gate: false },
+  });
 
-  isMutedRef.current = isMuted;
-  robotStateRef.current = robotState;
-  startedRef.current = started;
-
-  const changeState = (next) => {
-    if (robotStateRef.current !== next) {
-      robotStateRef.current = next;
-      setRobotState(next);
-    }
-  };
-
-  const saveTurnToHistory = (userText, aiText) => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-      if (userText) saved.push({ role: 'user', text: userText });
-      if (aiText) saved.push({ role: 'model', text: aiText });
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved.slice(-MAX_STORED_HISTORY)));
-    } catch (e) { }
-  };
-
-  const lastHudUpdateRef = useRef(0);
-
-  // Called for every ~32 ms of microphone audio
-  const handleMicChunk = (buffer, rms, isAiPlaying, playbackRms) => {
+  const send = useCallback((obj) => {
     const ws = wsRef.current;
-    const gate = gateRef.current;
-    // Milestone 7.2.1: Discard microphone chunks while reset is pending
-    if (isMutedRef.current || isResetPendingRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
-      gate.reset();
-      return;
-    }
-
-    // Process chunk through conservative noise gate (full-duplex, no artificial speaker suppression)
-    const r = gate.process(buffer, rms);
-
-    // Throttle HUD diagnostics updates to ~150 ms to avoid React render bloat
-    const now = Date.now();
-    if (now - lastHudUpdateRef.current > 150) {
-      lastHudUpdateRef.current = now;
-      setRawMicRmsVal(Math.round(rms));
-      setNoiseFloorVal(Math.round(gate.noiseFloor));
-      setGateOpenVal(r.speaking || gate.hangover > 0);
-
-      const diag = pipelineRef.current?.getPlaybackDiagnostics();
-      if (diag) {
-        setPlaybackDiagVal({
-          totalReceived: diag.totalReceivedChunks,
-          totalScheduled: diag.totalScheduledChunks,
-          totalCompleted: diag.totalCompletedChunks,
-          pendingChunks: diag.currentPendingChunks,
-          queuedBytes: diag.currentQueuedBytes,
-          maxObservedQueueBytes: diag.maxObservedQueueBytes,
-          droppedOnOverflow: diag.droppedOnOverflow,
-          invalidatedOnGeneration: diag.invalidatedOnGeneration,
-        });
-      }
-    }
-
-    if (DEBUG_GATE) {
-      console.log(
-        `[GATE] rms=${Math.round(rms)} thresh=${Math.round(gate.threshold())} floor=${Math.round(
-          gate.noiseFloor
-        )} aiPlaying=${isAiPlaying} playbackRms=${playbackRms ? playbackRms.toFixed(3) : 0} sent=${r.send.length}`
-      );
-    }
-
-    if (r.speaking && (robotStateRef.current === 'idle' || robotStateRef.current === 'thinking')) {
-      changeState('hearing');
-    }
-
-    // Transmit all speech chunks (including pre-roll) directly to Gemini over WebSocket
-    for (const chunk of r.send) {
-      ws.send(chunk);
-    }
-
-    if (r.gateClosed && robotStateRef.current === 'hearing') {
-      changeState('thinking');
-      clearTimeout(thinkingTimerRef.current);
-      thinkingTimerRef.current = setTimeout(() => {
-        if (robotStateRef.current === 'thinking') changeState('idle');
-      }, 15000);
-    }
-  };
-
-  const loadAudioDevices = async () => {
-    if (pipelineRef.current) {
-      const devices = await pipelineRef.current.getAudioInputDevices();
-      setAudioDevices(devices);
-      // If currently selected device is no longer available in the device list, fall back to default
-      if (selectedDeviceId && !devices.some((d) => d.deviceId === selectedDeviceId)) {
-        console.warn('[AUDIO] Previously selected device was removed. Falling back to system default.');
-        setSelectedDeviceId('');
-        if (pipelineRef.current) {
-          pipelineRef.current.setMicConfig({ deviceId: '' }).catch(console.error);
-        }
-      }
-    }
-  };
-
-  // Keyboard: R = new visitor, F = fullscreen
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.repeat) return;
-      const k = e.key.toLowerCase();
-      if (k === 'r') handleNewVisitor();
-      else if (k === 'f') toggleFullscreen();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
   }, []);
 
-  const connectWebSocket = () => {
-    if (
-      wsRef.current &&
-      (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
-    ) {
-      return;
-    }
+  const showToast = (text) => {
+    setToast(text);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 2200);
+  };
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/live`);
-    ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
-    setWsStatus('connecting');
+  // ---- WebSocket to Python (auto-reconnect) ----
+  useEffect(() => {
+    let closed = false;
+    let retry = null;
 
-    ws.onopen = () => {
-      setWsStatus('connected');
-      changeState('idle');
-      let savedHistory = [];
-      try {
-        savedHistory = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-      } catch (e) { }
-      ws.send(JSON.stringify({ type: 'init', history: savedHistory.slice(-MAX_INIT_HISTORY) }));
-    };
-
-    ws.onmessage = async (event) => {
-      // Milestone 7.2.1: Discard any binary audio if reset is pending
-      if (event.data instanceof ArrayBuffer) {
-        if (isResetPendingRef.current) {
-          console.log('[RESET BARRIER] Discarding in-flight binary audio during reset_pending');
-          return;
-        }
-        if (!awaitingEndRef.current) {
-          awaitingEndRef.current = true;
-          awaitingSinceRef.current = Date.now();
-        }
-        pipelineRef.current?.queueAudioChunk(event.data);
-        return;
-      }
-      try {
-        const msg = JSON.parse(event.data);
-
-        // Milestone 7.2.1: Handle session_reset_ack boundary
-        if (msg.type === 'session_reset_ack') {
-          console.log(`[RESET BARRIER] Received session_reset_ack (requestId: ${msg.requestId}, gen: ${msg.sessionGeneration})`);
-          if (msg.requestId === currentResetRequestIdRef.current) {
-            isResetPendingRef.current = false;
-            currentResetRequestIdRef.current = null;
-            clientSessionEpochRef.current++;
-            setWsStatus('ready');
-            changeState('idle');
+    const handle = (m) => {
+      switch (m.type) {
+        case 'hello':
+          setSettings(m.settings || {});
+          setSchema(m.schema || []);
+          setInfo(m.info || {});
+          setConn(m.conn || 'connecting');
+          setRobotState(m.state || 'offline');
+          setMuted(!!m.muted);
+          if (m.last_turn) setLastTurn(m.last_turn);
+          break;
+        case 'settings':
+          // ignore echoes right after the operator moved a slider (prevents jitter)
+          if (Date.now() - lastEditRef.current > 400) setSettings(m.settings || {});
+          break;
+        case 'state':
+          setRobotState(m.state);
+          setMuted(!!m.muted);
+          break;
+        case 'conn':
+          setConn(m.status);
+          break;
+        case 'levels': {
+          const L = levelsRef.current;
+          L.tAi = m.ai || 0;
+          L.tMic = m.mic || 0;
+          L.raw = m;
+          const now = performance.now();
+          if (now - lastHudRef.current > 250) {
+            lastHudRef.current = now;
+            setHud({ rms: m.rms, floor: m.floor, thr: m.thr, far: m.far, gate: m.gate, ai_active: m.ai_active, r_est: m.r_est, underruns: m.underruns });
           }
-          return;
+          break;
         }
-
-        if (msg.type === 'session_reset_failed') {
-          console.error(`[RESET BARRIER] session_reset_failed: ${msg.error}`);
-          if (msg.requestId === currentResetRequestIdRef.current) {
-            isResetPendingRef.current = false;
-            currentResetRequestIdRef.current = null;
-            setWsStatus('error');
-            changeState('offline');
+        case 'user_text':
+          setLiveUser((p) => p + m.text);
+          break;
+        case 'ai_text':
+          setLiveAi((p) => p + m.text);
+          break;
+        case 'turn_complete':
+          setLastTurn({ user: m.userText || '', ai: m.aiText || '' });
+          setLiveUser('');
+          setLiveAi('');
+          break;
+        case 'event':
+          if (m.name === 'ignored_backchannel' || m.name === 'interrupted' || m.name === 'manual_interrupt') {
+            setLiveAi('');
+            if (m.name === 'ignored_backchannel') setLiveUser('');
           }
-          return;
-        }
-
-        // Milestone 7.2.1: Discard stale visitor-specific transcript/turn events while reset is pending
-        if (isResetPendingRef.current) {
-          console.log(`[RESET BARRIER] Discarding in-flight message of type "${msg.type}" during reset_pending`);
-          return;
-        }
-
-        if (msg.type === 'ready') {
-          setWsStatus('ready');
-          gateRef.current.reset();
-          awaitingEndRef.current = false;
-          try {
-            await pipelineRef.current?.startMic();
-            await loadAudioDevices();
-            setMicError(null);
-          } catch (err) {
-            console.error('[AUDIO] Could not start microphone:', err);
-            setMicError(err.name === 'NotAllowedError' ? 'Microphone permission denied' : err.message);
-          }
-          changeState('idle');
-        } else if (msg.type === 'user_text') {
-          if (robotStateRef.current !== 'speaking') changeState('hearing');
-          setLiveTranscript((prev) => (prev ? prev + ' ' + msg.text : msg.text));
-        } else if (msg.type === 'ai_text') {
-          if (!awaitingEndRef.current) {
-            awaitingEndRef.current = true;
-            awaitingSinceRef.current = Date.now();
-          }
-          if (!isPlayingRef.current) changeState('thinking');
-        } else if (msg.type === 'turn_complete') {
-          saveTurnToHistory(msg.userText, msg.aiText);
-          setLastTurnUserText(msg.userText || '');
-          setLastTurnAiText(msg.aiText || '');
-          setLiveTranscript('');
-        } else if (msg.type === 'turn_end') {
-          awaitingEndRef.current = false;
-          pipelineRef.current?.markTurnEnd();          // <-- add
-          pipelineRef.current?.logTurnSummary('turn_end');
-        } else if (msg.type === 'ignored') {
-          awaitingEndRef.current = false;
-          if (!isPlayingRef.current) changeState('idle');
-        } else if (msg.type === 'interrupted') {
-          pipelineRef.current?.clear();
-          awaitingEndRef.current = false;
-          lastPlayEndRef.current = 0;
-          changeState('hearing');
-        } else if (msg.type === 'reconnecting') {
-          setWsStatus('reconnecting');
-          gateRef.current.reset();
-          awaitingEndRef.current = false;
-          changeState('offline');
-        }
-      } catch (e) { }
-    };
-
-    ws.onclose = (ev) => {
-      if (wsRef.current !== ws) return;
-      setWsStatus('disconnected');
-      changeState('offline');
-      if (ev && ev.code === 4000) return;
-      if (startedRef.current) {
-        setTimeout(() => {
-          if (startedRef.current) connectWebSocket();
-        }, 1500);
+          if (TOAST_TEXT[m.name]) showToast(TOAST_TEXT[m.name]);
+          break;
+        case 'reset':
+          setLiveUser('');
+          setLiveAi('');
+          setLastTurn({ user: '', ai: '' });
+          showToast('New visitor - conversation cleared');
+          break;
+        default:
+          break;
       }
     };
 
-    ws.onerror = () => {
-      setWsStatus('error');
+    const connect = () => {
+      setLink('connecting');
+      const ws = new WebSocket(WS_URL);
+      wsRef.current = ws;
+      ws.onopen = () => setLink('connected');
+      ws.onmessage = (ev) => {
+        let m;
+        try { m = JSON.parse(ev.data); } catch (e) { return; }
+        handle(m);
+      };
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          setLink('disconnected');
+          setRobotState('offline');
+        }
+        if (!closed) retry = setTimeout(connect, 1500);
+      };
+      ws.onerror = () => { try { ws.close(); } catch (e) { } };
     };
-  };
 
-  const handleStart = async () => {
-    setStarted(true);
-    startedRef.current = true;
-    setMicError(null);
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      if (wsRef.current) wsRef.current.close();
+    };
+  }, []);
 
-    if (!pipelineRef.current) {
-      pipelineRef.current = new AudioPipeline({
-        micConfig: {
-          deviceId: selectedDeviceId,
-          echoCancellation,
-          noiseSuppression,
-          autoGainControl,
-          sensitivity: micSensitivity,
-        },
-        onAudioChunk: handleMicChunk,
-        onPlayStateChange: (isPlaying) => {
-          isPlayingRef.current = isPlaying;
-          if (isPlaying) {
-            changeState('speaking');
-          } else {
-            lastPlayEndRef.current = Date.now();
-            if (robotStateRef.current === 'speaking') changeState('idle');
-          }
-        },
-        onVolumeLevel: (lvl) => setVolumeLevel(lvl),
-        onMicLevel: (micLvl) => setMicLevel(micLvl),
-        onDeviceChange: () => loadAudioDevices(),
-        onError: (err) => {
-          setMicError(err.name === 'NotAllowedError' ? 'Microphone permission denied' : err.message);
-        },
-      });
-    }
-
-    try {
-      await pipelineRef.current.initAudioContexts();
-    } catch (e) {
-      console.warn('AudioContext init:', e);
-    }
-    connectWebSocket();
-  };
-
-  const handleDeviceChange = async (e) => {
-    const deviceId = e.target.value;
-    setSelectedDeviceId(deviceId);
-    if (pipelineRef.current) {
-      try {
-        await pipelineRef.current.setMicConfig({ deviceId });
-        setMicError(null);
-      } catch (err) {
-        setMicError(err.message);
+  // ---- smooth the 20 Hz levels into 60 fps values for the robot + top-bar meter ----
+  useEffect(() => {
+    let id;
+    const loop = () => {
+      const L = levelsRef.current;
+      L.ai += (L.tAi - L.ai) * 0.35;
+      L.mic += (L.tMic - L.mic) * 0.35;
+      const el = meterFillRef.current;
+      if (el) {
+        el.style.width = `${Math.min(100, Math.round(L.mic * 100))}%`;
+        el.style.backgroundColor = L.mic > 0.8 ? '#ef4444' : L.mic > 0.5 ? '#f59e0b' : '#10b981';
       }
-    }
-  };
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, []);
 
-  const handleAecToggle = async () => {
-    const nextVal = !echoCancellation;
-    setEchoCancellation(nextVal);
-    if (pipelineRef.current) {
-      await pipelineRef.current.setMicConfig({ echoCancellation: nextVal });
-    }
-  };
-
-  const handleNsToggle = async () => {
-    const nextVal = !noiseSuppression;
-    setNoiseSuppression(nextVal);
-    if (pipelineRef.current) {
-      await pipelineRef.current.setMicConfig({ noiseSuppression: nextVal });
-    }
-  };
-
-  const handleAgcToggle = async () => {
-    const nextVal = !autoGainControl;
-    setAutoGainControl(nextVal);
-    if (pipelineRef.current) {
-      await pipelineRef.current.setMicConfig({ autoGainControl: nextVal });
-    }
-  };
-
-  const handleSensitivityChange = (e) => {
-    const val = parseFloat(e.target.value);
-    setMicSensitivity(val);
-    if (pipelineRef.current) {
-      pipelineRef.current.setSensitivity(val);
-    }
-  };
-
-  const handleGateToggle = () => {
-    const next = !gateEnabled;
-    setGateEnabled(next);
-    if (gateRef.current) {
-      gateRef.current.updateConfig({ enabled: next });
-    }
-  };
-
-  const handleNewVisitor = () => {
-    // Generate unique request ID for session isolation barrier
-    const requestId = 'rst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-    currentResetRequestIdRef.current = requestId;
-    isResetPendingRef.current = true;
-    setWsStatus('reset_pending');
-    changeState('idle');
-
-    localStorage.removeItem(STORAGE_KEY);
-    pipelineRef.current?.clear();
-    gateRef.current.reset();
-    setLiveTranscript('');
-    setLastTurnUserText('');
-    setLastTurnAiText('');
-    awaitingEndRef.current = false;
-
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'reset_session', requestId }));
-    } else if (wsRef.current) {
-      wsRef.current.close();
-    }
-  };
-
-  const toggleMute = () => setIsMuted((prev) => !prev);
-
+  // ---- controls ----
   const toggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => { });
-    } else {
-      document.exitFullscreen().catch(() => { });
-    }
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => { });
+    else document.exitFullscreen().catch(() => { });
   };
+  const cmd = (name) => send({ type: 'cmd', name });
+  const setSetting = (key, value) => {
+    lastEditRef.current = Date.now();
+    setSettings((s) => ({ ...s, [key]: value }));
+    send({ type: 'set', key, value });
+  };
+
+  // Keyboard (works while this page is focused): SPACE stop AI, R new visitor, M mute, F fullscreen
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      const k = e.key.toLowerCase();
+      if (k === ' ') { e.preventDefault(); cmd('interrupt'); }
+      else if (k === 'r') cmd('new_visitor');
+      else if (k === 'm') cmd('toggle_mute');
+      else if (k === 'f') toggleFullscreen();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [send]);
+
+  // group the settings schema for the panel
+  const groups = [];
+  schema.forEach((sp) => {
+    let g = groups.find((x) => x.name === sp.group);
+    if (!g) { g = { name: sp.group, items: [] }; groups.push(g); }
+    g.items.push(sp);
+  });
+
+  const renderControl = (sp) => {
+    const v = settings[sp.key];
+    if (v === undefined) return null;
+    if (sp.kind === 'bool') {
+      return (
+        <div className="settings-row" key={sp.key}>
+          <button className={`toggle-pill wide ${v ? 'on' : ''}`} onClick={() => setSetting(sp.key, !v)}>
+            {sp.label}: {v ? 'ON' : 'OFF'}
+          </button>
+        </div>
+      );
+    }
+    if (sp.kind === 'select') {
+      return (
+        <div className="settings-row" key={sp.key}>
+          <label>{sp.label}</label>
+          <select className="settings-select" value={v} onChange={(e) => setSetting(sp.key, Number(e.target.value))}>
+            {sp.options.map(([val, name]) => <option key={val} value={val}>{name}</option>)}
+          </select>
+        </div>
+      );
+    }
+    const shown = sp.kind === 'int' ? Math.round(v) : Number(v).toFixed(sp.step < 0.1 ? 2 : 1);
+    return (
+      <div className="settings-row" key={sp.key}>
+        <label>{sp.label}: <strong>{shown}</strong></label>
+        <input
+          type="range" className="settings-slider"
+          min={sp.min} max={sp.max} step={sp.step} value={v}
+          onChange={(e) => setSetting(sp.key, Number(e.target.value))}
+        />
+        {sp.hint && <span className="settings-hint">{sp.hint}</span>}
+      </div>
+    );
+  };
+
+  const connected = link === 'connected';
 
   return (
     <div className="app-container">
-      <RobotExperienceScene state={robotState} level={volumeLevel} micLevel={micLevel} />
+      <RobotExperienceScene state={robotState} levelsRef={levelsRef} />
 
       <header className="top-bar">
         <div className="brand-section">
@@ -466,143 +312,78 @@ export default function App() {
         </div>
 
         <div className="controls-group">
-          {/* Live Mic Level Meter */}
-          <div className="mic-meter-container" title={`Mic Input Level: ${Math.round(micLevel * 100)}%`}>
+          <div className="mic-meter-container" title="Microphone level (after echo/noise filtering)">
             <span className="meter-label">MIC</span>
             <div className="meter-bar-track">
-              <div
-                className="meter-bar-fill"
-                style={{
-                  width: `${Math.min(100, Math.round(micLevel * 100))}%`,
-                  backgroundColor: micLevel > 0.8 ? '#ef4444' : micLevel > 0.5 ? '#f59e0b' : '#10b981',
-                }}
-              />
+              <div ref={meterFillRef} className="meter-bar-fill" style={{ width: '0%' }} />
             </div>
           </div>
 
           <div className={`state-pill ${robotState}`}>
             <span className="state-dot"></span>
-            <span className="state-text">
-              {robotState === 'idle' && 'Listening'}
-              {robotState === 'hearing' && 'Receiving Audio'}
-              {robotState === 'thinking' && 'Processing'}
-              {robotState === 'speaking' && 'Speaking'}
-              {robotState === 'offline' && 'Reconnecting'}
-            </span>
+            <span className="state-text">{muted ? 'Mic Muted' : STATE_LABEL[robotState] || robotState}</span>
           </div>
 
-          <button
-            className={`ctrl-btn ${isMuted ? 'active' : ''}`}
-            onClick={toggleMute}
-            title="Mute / Unmute Microphone"
-          >
-            {isMuted ? 'UNMUTE MIC' : 'MUTE MIC'}
+          <button className="ctrl-btn" onClick={() => cmd('interrupt')} title="Stop the AI talking (Key: Space)">
+            STOP AI
           </button>
-
-          <button
-            className={`ctrl-btn ${showSettings ? 'active' : ''}`}
-            onClick={() => setShowSettings((prev) => !prev)}
-            title="Audio & Microphone Settings"
-          >
+          <button className={`ctrl-btn ${muted ? 'active' : ''}`} onClick={() => cmd('toggle_mute')} title="Mute / unmute microphone (Key: M)">
+            {muted ? 'UNMUTE MIC' : 'MUTE MIC'}
+          </button>
+          <button className={`ctrl-btn ${showSettings ? 'active' : ''}`} onClick={() => setShowSettings((p) => !p)}>
             AUDIO SETTINGS
           </button>
-
-          <button
-            className={`ctrl-btn hud-btn ${showHud ? 'active' : ''}`}
-            onClick={() => setShowHud((prev) => !prev)}
-            title="Toggle Operator Diagnostics HUD"
-          >
+          <button className={`ctrl-btn hud-btn ${showHud ? 'active' : ''}`} onClick={() => setShowHud((p) => !p)}>
             OPERATOR HUD
           </button>
-
-          <button
-            className="ctrl-btn"
-            onClick={handleNewVisitor}
-            title="Reset conversation for new visitor (Key: R)"
-          >
+          <button className="ctrl-btn" onClick={() => cmd('new_visitor')} title="Reset conversation for new visitor (Key: R)">
             NEW VISITOR
           </button>
-
-          <button className="ctrl-btn" onClick={toggleFullscreen} title="Toggle Fullscreen Mode (Key: F)">
+          <button className="ctrl-btn" onClick={toggleFullscreen} title="Fullscreen (Key: F)">
             FULLSCREEN
           </button>
         </div>
       </header>
 
-      {/* Audio & Mic Configuration Dropdown / Panel */}
+      {toast && <div className="event-toast">{toast}</div>}
+
+      {/* Live captions for the audience */}
+      {(liveUser || liveAi) && (
+        <div className="caption-bar">
+          {liveUser && <p className="cap-user"><strong>Visitor:</strong> {liveUser}</p>}
+          {liveAi && <p className="cap-ai"><strong>AI:</strong> {liveAi}</p>}
+        </div>
+      )}
+
+      {/* ---------------- Settings panel (sent live to Python) ---------------- */}
       {showSettings && (
-        <div className="audio-settings-panel">
+        <div className="audio-settings-panel wide">
           <div className="settings-header">
-            <h4>Microphone Configuration</h4>
+            <h4>Audio &amp; Voice Settings</h4>
             <button className="close-btn" onClick={() => setShowSettings(false)}>✕</button>
           </div>
 
-          {micError && <div className="settings-error-banner">{micError}</div>}
+          <ThresholdMeter levelsRef={levelsRef} />
+          <p className="settings-hint">
+            Purple bar = visitor voice detected. Raise <em>Noise strictness</em> until the bar stays
+            below the “voice starts” line in background noise.
+          </p>
 
-          <div className="settings-row">
-            <label>Device:</label>
-            <select value={selectedDeviceId} onChange={handleDeviceChange} className="settings-select">
-              <option value="">Default (Built-in Microphone)</option>
-              {audioDevices.map((d) => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.label || `Microphone ${d.deviceId.slice(0, 5)}...`}
-                </option>
-              ))}
-            </select>
-          </div>
+          {groups.map((g) => (
+            <div className="settings-group" key={g.name}>
+              <h5>{g.name}</h5>
+              {g.items.map(renderControl)}
+            </div>
+          ))}
 
-          <div className="settings-row">
-            <label>Sensitivity: {micSensitivity.toFixed(1)}x</label>
-            <input
-              type="range"
-              min="0.5"
-              max="3.0"
-              step="0.1"
-              value={micSensitivity}
-              onChange={handleSensitivityChange}
-              className="settings-slider"
-            />
-          </div>
-
-          <div className="settings-row-toggles">
-            <button
-              className={`toggle-pill ${echoCancellation ? 'on' : ''}`}
-              onClick={handleAecToggle}
-            >
-              AEC: {echoCancellation ? 'ON' : 'OFF'}
-            </button>
-
-            <button
-              className={`toggle-pill ${noiseSuppression ? 'on' : ''}`}
-              onClick={handleNsToggle}
-            >
-              Noise Suppr: {noiseSuppression ? 'ON' : 'OFF'}
-            </button>
-
-            <button
-              className={`toggle-pill ${autoGainControl ? 'on' : ''}`}
-              onClick={handleAgcToggle}
-            >
-              AGC: {autoGainControl ? 'ON' : 'OFF'}
-            </button>
-
-            <button
-              className={`toggle-pill ${gateEnabled ? 'on' : ''}`}
-              onClick={handleGateToggle}
-            >
-              Gate: {gateEnabled ? 'ON' : 'OFF'}
-            </button>
+          <div className="settings-footer">
+            <button className="toggle-pill" onClick={() => cmd('reset_settings')}>RESET TO DEFAULTS</button>
+            <span className="settings-hint">Saved automatically on the stall laptop.</span>
           </div>
         </div>
       )}
 
-      {micError && !showSettings && (
-        <div className="mic-error-toast">
-          ⚠️ {micError}. Please check browser microphone permissions or device connection.
-        </div>
-      )}
-
-      {/* Operator Diagnostics HUD Overlay */}
+      {/* ---------------- Operator HUD ---------------- */}
       {showHud && (
         <aside className="operator-hud-panel" aria-label="Operator Diagnostics">
           <div className="hud-header">
@@ -612,103 +393,82 @@ export default function App() {
 
           <div className="hud-grid">
             <div className="hud-card">
-              <span className="hud-card-label">WebSocket Status</span>
+              <span className="hud-card-label">Voice Engine (Python)</span>
+              <span className="hud-card-value"><span className={`hud-pill ${link === 'connected' ? 'ready' : link}`}>{link}</span></span>
+            </div>
+            <div className="hud-card">
+              <span className="hud-card-label">Gemini Session</span>
+              <span className="hud-card-value"><span className={`hud-pill ${conn === 'ready' ? 'ready' : conn}`}>{conn}</span></span>
+            </div>
+            <div className="hud-card">
+              <span className="hud-card-label">Receptionist State</span>
+              <span className="hud-card-value"><span className={`hud-pill ${robotState}`}>{robotState}</span></span>
+            </div>
+            <div className="hud-card">
+              <span className="hud-card-label">Voice Gate</span>
               <span className="hud-card-value">
-                <span className={`hud-pill ${wsStatus}`}>{wsStatus}</span>
+                <span className={`hud-pill ${hud.gate ? 'hearing' : 'offline'}`}>{hud.gate ? 'VOICE' : 'CLOSED'}</span>
               </span>
             </div>
-
             <div className="hud-card">
-              <span className="hud-card-label">AI Receptionist State</span>
-              <span className="hud-card-value">
-                <span className={`hud-pill ${robotState}`}>{robotState}</span>
-              </span>
+              <span className="hud-card-label">Mic Level / Noise Floor</span>
+              <span className="hud-card-value">{hud.rms} / {hud.floor}</span>
             </div>
-
             <div className="hud-card">
-              <span className="hud-card-label">Microphone Device</span>
-              <span className="hud-card-value" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {isMuted ? 'MUTED' : (selectedDeviceId ? (audioDevices.find(d => d.deviceId === selectedDeviceId)?.label || 'External USB Mic') : 'System Default')}
-              </span>
+              <span className="hud-card-label">Voice Threshold</span>
+              <span className="hud-card-value">{hud.thr}</span>
             </div>
-
             <div className="hud-card">
-              <span className="hud-card-label">Mic RMS / Noise Floor</span>
-              <span className="hud-card-value">
-                {rawMicRmsVal} / {noiseFloorVal}
-              </span>
+              <span className="hud-card-label">Echo (AI loudness / leak)</span>
+              <span className="hud-card-value" style={{ fontSize: 11 }}>{hud.far} / {Math.round((hud.r_est || 0) * 100)}%</span>
             </div>
-
             <div className="hud-card">
-              <span className="hud-card-label">Voice Gate State</span>
-              <span className="hud-card-value">
-                <span className={`hud-pill ${gateOpenVal ? 'hearing' : 'offline'}`}>
-                  {gateOpenVal ? 'GATE OPEN' : 'CLOSED'}
-                </span>
-              </span>
+              <span className="hud-card-label">Playback Underruns</span>
+              <span className="hud-card-value">{hud.underruns}</span>
             </div>
-
-            <div className="hud-card">
-              <span className="hud-card-label">Audio DSP (AEC / NS)</span>
-              <span className="hud-card-value" style={{ fontSize: 11 }}>
-                AEC: {echoCancellation ? 'ON' : 'OFF'} | NS: {noiseSuppression ? 'ON' : 'OFF'}
-              </span>
-            </div>
-
-            <div className="hud-card">
-              <span className="hud-card-label">Playback Queue (Lossless)</span>
-              <span className="hud-card-value" style={{ fontSize: 11 }}>
-                Rx: {playbackDiagVal.totalReceived} | Sched: {playbackDiagVal.totalScheduled} | Done: {playbackDiagVal.totalCompleted}
-              </span>
-            </div>
-
-            <div className="hud-card">
-              <span className="hud-card-label">Queue Memory / Dropped</span>
-              <span className="hud-card-value" style={{ fontSize: 11 }}>
-                {Math.round(playbackDiagVal.queuedBytes / 1024)} KB ({playbackDiagVal.pendingChunks} p) | Drop: {playbackDiagVal.droppedOnOverflow} | Inv: {playbackDiagVal.invalidatedOnGeneration}
+            <div className="hud-card" style={{ gridColumn: '1 / -1' }}>
+              <span className="hud-card-label">Devices</span>
+              <span className="hud-card-value" style={{ fontSize: 11, whiteSpace: 'normal' }}>
+                Mic: {info.mic || '—'} &nbsp;|&nbsp; Speaker: {info.speaker || '—'}
               </span>
             </div>
           </div>
 
           <div className="hud-transcription-box">
-            <span className="hud-card-label">Live Visitor Speech (Incoming ASR)</span>
-            <div className={`hud-transcription-content ${/[\u0600-\u06FF]/.test(liveTranscript) ? 'urdu' : ''}`}>
-              {liveTranscript ? (
-                <span><strong>Visitor: </strong>{liveTranscript}</span>
-              ) : (
-                <span style={{ color: '#64748b', fontStyle: 'italic' }}>Listening for visitor speech...</span>
-              )}
+            <span className="hud-card-label">Live Visitor Speech</span>
+            <div className={`hud-transcription-content ${/[\u0600-\u06FF]/.test(liveUser) ? 'urdu' : ''}`}>
+              {liveUser ? <span><strong>Visitor: </strong>{liveUser}</span>
+                : <span style={{ color: '#64748b', fontStyle: 'italic' }}>Listening for visitor speech...</span>}
             </div>
           </div>
 
-          {lastTurnUserText && (
+          {lastTurn.user && (
             <div className="hud-transcription-box" style={{ background: 'rgba(30, 41, 59, 0.45)' }}>
               <span className="hud-card-label">Last Answered Turn</span>
               <div className="hud-transcription-content" style={{ maxHeight: 70 }}>
-                <p style={{ color: '#93c5fd' }}><strong>Q:</strong> {lastTurnUserText}</p>
-                <p style={{ color: '#86efac', marginTop: 4 }}><strong>A:</strong> {lastTurnAiText || '—'}</p>
+                <p style={{ color: '#93c5fd' }}><strong>Q:</strong> {lastTurn.user}</p>
+                <p style={{ color: '#86efac', marginTop: 4 }}><strong>A:</strong> {lastTurn.ai || '—'}</p>
               </div>
             </div>
           )}
 
-          <button
-            className="hud-touch-reset-btn"
-            onClick={handleNewVisitor}
-            title="Purge session memory and ready for next visitor"
-          >
+          <button className="hud-touch-reset-btn" onClick={() => cmd('new_visitor')}>
             🔄 NEW VISITOR SESSION RESET
           </button>
         </aside>
       )}
 
-      {!started && (
-        <div className="start-overlay" onClick={handleStart}>
+      {/* Shown until the Python voice engine is running */}
+      {!connected && (
+        <div className="start-overlay">
           <div className="brand-section" style={{ marginBottom: 12 }}>
             <span className="logo-badge">EXPO 2026</span>
             <span className="brand-title">MUSTAFA ENTERPRISES</span>
           </div>
-          <button className="start-btn">TAP TO ENGAGE</button>
-          <p className="start-hint">Activate microphone & live cybernetic neural session</p>
+          <p className="start-hint">
+            {link === 'connecting' ? 'Connecting to voice engine…' : 'Voice engine offline – start voice_chat.py'}
+          </p>
+          <p className="start-hint" style={{ textTransform: 'none', opacity: 0.7 }}>{WS_URL}</p>
         </div>
       )}
     </div>

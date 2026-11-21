@@ -11,7 +11,7 @@ import { buildGlossyRobot } from './robotModel.js';
  * - Dense 3D fluid particle wave ocean (flowing cyan and gold particle streams)
  * - Volumetric lighting beams, floor grid, and cinematic depth
  */
-export default function RobotExperienceScene({ state = 'idle', level = 0, micLevel = 0 }) {
+export default function RobotExperienceScene({ state = 'idle', level = 0, micLevel = 0, levelsRef = null }) {
   const mountRef = useRef(null);
 
   const stateRef = useRef(state);
@@ -183,15 +183,15 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
       const elapsed = clock.getElapsedTime();
 
       const curState = stateRef.current;
-      const audioVol = levelRef.current;
-      const micVol = micLevelRef.current;
+      const audioVol = levelsRef ? levelsRef.current.ai : levelRef.current;
+      const micVol = levelsRef ? levelsRef.current.mic : micLevelRef.current;
 
       const activeFactor =
         curState === 'speaking'
           ? Math.max(0.2, audioVol * 2.4)
           : curState === 'hearing'
-          ? Math.max(0.18, micVol * 2.0)
-          : 0.12;
+            ? Math.max(0.18, micVol * 2.0)
+            : 0.12;
 
       // Color transitions
       let targetLighting = defaultLightColor;
