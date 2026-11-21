@@ -288,6 +288,7 @@ export default function App() {
           setLiveTranscript('');
         } else if (msg.type === 'turn_end') {
           awaitingEndRef.current = false;
+          pipelineRef.current?.markTurnEnd();          // <-- add
           pipelineRef.current?.logTurnSummary('turn_end');
         } else if (msg.type === 'ignored') {
           awaitingEndRef.current = false;

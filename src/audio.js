@@ -1,30 +1,183 @@
 // Audio pipeline: mic -> 16 kHz PCM chunks (with loudness), and gapless 24 kHz PCM playback.
+// v2: both capture and playback run in AudioWorklets (audio thread), so React / three.js jank on the
+// main thread can no longer cause underruns. Playback uses ONE continuous worklet node with a
+// jitter buffer (prebuffer + adaptive growth) instead of one BufferSource per network chunk.
 
 export const TARGET_RATE = 16000;
-// 512 samples at 16 kHz = 32 ms chunk duration (targets 20-40 ms range)
-export const CHUNK_SAMPLES = 512;
+export const CHUNK_SAMPLES = 512; // 32 ms @ 16 kHz
+export const PLAYBACK_RATE = 24000;
 
 export const DEFAULT_MIC_CONFIG = {
   deviceId: '',
   echoCancellation: true,
   noiseSuppression: true,
-  autoGainControl: false, // Default to OFF per requirements
-  sensitivity: 1.0,       // Configurable gain multiplier
+  autoGainControl: false,
+  sensitivity: 1.0,
 };
 
 export const DEFAULT_GATE_CONFIG = {
-  enabled: true,         // Can be toggled on/off
-  minRms: 50,            // Conservative threshold (removed aggressive 500 fixed rejection)
-  noiseMultiplier: 1.8,  // Conservative multiplier
+  enabled: true,
+  minRms: 50,
+  noiseMultiplier: 1.8,
   maxThreshold: 2000,
   maxNoiseFloor: 800,
-  hangoverChunks: 25,    // ~800 ms hangover at 32 ms/chunk to preserve sentence endings
-  prerollChunks: 12,     // ~384 ms pre-roll at 32 ms/chunk so initial syllables/words are never cut
+  hangoverChunks: 25,
+  prerollChunks: 12,
 };
 
-// Conservative adaptive noise gate with pre-roll buffering.
-// Designed to keep quiet speech, preserve starting syllables, allow full duplex,
-// and avoid artificial energy-based suppression of visitor interruptions.
+// ---------------------------------------------------------------
+// Worklet sources (loaded via Blob URL so no bundler config needed)
+// ---------------------------------------------------------------
+const CAPTURE_WORKLET = `
+class CaptureProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const o = options.processorOptions || {};
+    this.chunk = o.chunkSamples || 512;
+    this.ratio = sampleRate / (o.targetRate || 16000);
+    this.acc = 0; this.cnt = 0; this.phase = 0;
+    this.out = new Int16Array(this.chunk);
+    this.n = 0; this.sumSq = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.acc += ch[i]; this.cnt++; this.phase += 1;
+      if (this.phase >= this.ratio) {
+        let s = this.acc / this.cnt;
+        s = s > 1 ? 1 : (s < -1 ? -1 : s);
+        const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+        this.out[this.n++] = v;
+        this.sumSq += v * v;
+        this.acc = 0; this.cnt = 0; this.phase -= this.ratio;
+        if (this.n === this.chunk) {
+          const rms = Math.sqrt(this.sumSq / this.chunk);
+          const buf = this.out.buffer;
+          this.port.postMessage({ buf: buf, rms: rms }, [buf]);
+          this.out = new Int16Array(this.chunk);
+          this.n = 0; this.sumSq = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('capture-processor', CaptureProcessor);
+`;
+
+const PLAYER_WORKLET = `
+class PlayerProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const o = options.processorOptions || {};
+    this.minPre = Math.round((o.prebufferSec || 0.16) * sampleRate);
+    this.maxPre = Math.round((o.maxPrebufferSec || 0.5) * sampleRate);
+    this.step = Math.round(0.06 * sampleRate);
+    this.pre = this.minPre;
+    this.queue = [];
+    this.readPos = 0;
+    this.queued = 0;
+    this.consumed = 0;
+    this.done = 0;
+    this.primed = false;
+    this.turnEnded = false;
+    this.dryPending = false;
+    this.dryAt = 0;
+    this.waitSince = -1;
+    this.lastStats = 0;
+    this.port.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'push') {
+        if (this.dryPending && !this.primed) {
+          // stream continued after we ran dry => real underrun: grow the jitter buffer
+          if (currentTime - this.dryAt < 1.5) {
+            this.pre = Math.min(this.maxPre, this.pre + this.step);
+            this.port.postMessage({ type: 'underrun', prebufferSec: this.pre / sampleRate });
+          }
+          this.dryPending = false;
+        }
+        this.queue.push(m.data);
+        this.queued += m.data.length;
+      } else if (m.type === 'clear') {
+        this.queue = []; this.readPos = 0; this.queued = 0; this.consumed = 0;
+        this.primed = false; this.turnEnded = false; this.dryPending = false; this.waitSince = -1;
+      } else if (m.type === 'end') {
+        this.dryPending = false;
+        if (!this.primed && this.queued === 0) {
+          this.turnEnded = false;
+          this.port.postMessage({ type: 'drained' });
+        } else {
+          this.turnEnded = true;
+          if (!this.primed) this.primed = true; // short reply: don't wait for prebuffer
+        }
+      }
+    };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0][0];
+    const n = out.length;
+
+    if (!this.primed && this.queued > 0) {
+      if (this.waitSince < 0) this.waitSince = currentTime;
+      if (this.queued >= this.pre || currentTime - this.waitSince > 0.35) {
+        this.primed = true;
+        this.waitSince = -1;
+        this.port.postMessage({ type: 'start' });
+      }
+    }
+
+    if (this.primed) {
+      let i = 0;
+      while (i < n && this.queue.length) {
+        const head = this.queue[0];
+        const take = Math.min(n - i, head.length - this.readPos);
+        out.set(head.subarray(this.readPos, this.readPos + take), i);
+        i += take; this.readPos += take; this.queued -= take; this.consumed += take;
+        if (this.readPos >= head.length) { this.queue.shift(); this.readPos = 0; this.done++; }
+      }
+      if (i < n) {
+        out.fill(0, i);
+        this.primed = false;
+        this.waitSince = -1;
+        if (this.turnEnded) {
+          this.turnEnded = false;
+          this.dryPending = false;
+          this.pre = Math.max(this.minPre, this.pre - (this.step >> 1)); // slowly relax
+          this.port.postMessage({ type: 'drained' });
+        } else {
+          this.dryPending = true;
+          this.dryAt = currentTime;
+          this.port.postMessage({ type: 'dry' });
+        }
+      }
+    } else {
+      out.fill(0);
+    }
+
+    if (currentTime - this.lastStats > 0.1) {
+      this.lastStats = currentTime;
+      this.port.postMessage({
+        type: 'stats', queuedSamples: this.queued, chunks: this.queue.length,
+        consumed: this.consumed, done: this.done, prebufferSec: this.pre / sampleRate,
+      });
+    }
+    return true;
+  }
+}
+registerProcessor('player-processor', PlayerProcessor);
+`;
+
+async function addWorkletFromSource(ctx, source) {
+  const url = URL.createObjectURL(new Blob([source], { type: 'application/javascript' }));
+  try {
+    await ctx.audioWorklet.addModule(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Conservative adaptive noise gate with pre-roll buffering (unchanged).
 export class VoiceGate {
   constructor(cfg = {}) {
     this.cfg = { ...DEFAULT_GATE_CONFIG, ...cfg };
@@ -50,7 +203,6 @@ export class VoiceGate {
     const c = this.cfg;
     const out = { send: [], speaking: false, gateClosed: false };
 
-    // If gate is disabled, pass all audio directly (full duplex)
     if (!c.enabled) {
       out.send = [buffer];
       out.speaking = true;
@@ -60,7 +212,6 @@ export class VoiceGate {
     const currentThreshold = this.threshold();
     const isSpeech = rms > currentThreshold;
 
-    // Track background noise floor ONLY when visitor is not speaking
     if (!isSpeech && this.hangover === 0) {
       this.noiseFloor = Math.min(c.maxNoiseFloor, this.noiseFloor * 0.96 + rms * 0.04);
     }
@@ -73,14 +224,10 @@ export class VoiceGate {
     } else if (this.hangover > 0) {
       this.hangover -= 1;
       out.send = [buffer];
-      if (this.hangover === 0) {
-        out.gateClosed = true;
-      }
+      if (this.hangover === 0) out.gateClosed = true;
     } else {
       this.preroll.push(buffer);
-      if (this.preroll.length > c.prerollChunks) {
-        this.preroll.shift();
-      }
+      if (this.preroll.length > c.prerollChunks) this.preroll.shift();
     }
 
     return out;
@@ -96,6 +243,8 @@ export class AudioPipeline {
     onDeviceChange,
     onError,
     micConfig = {},
+    prebufferSec = 0.16,     // initial jitter buffer before playback starts
+    maxPrebufferSec = 0.5,   // jitter buffer grows up to this after underruns
   }) {
     this.onAudioChunk = onAudioChunk;
     this.onPlayStateChange = onPlayStateChange;
@@ -103,6 +252,8 @@ export class AudioPipeline {
     this.onMicLevel = onMicLevel;
     this.onDeviceChange = onDeviceChange;
     this.onError = onError;
+    this.prebufferSec = prebufferSec;
+    this.maxPrebufferSec = maxPrebufferSec;
 
     this.micConfig = { ...DEFAULT_MIC_CONFIG, ...micConfig };
     this.sensitivity = this.micConfig.sensitivity || 1.0;
@@ -110,37 +261,27 @@ export class AudioPipeline {
     this.audioCtx = null;
     this.micStream = null;
     this.micStarting = false;
-    this.scriptNode = null;
+    this.captureNode = null;
+    this.silentGain = null;
     this.micSource = null;
     this.micGainNode = null;
     this.micAnalyser = null;
     this.activeTrack = null;
 
-    // Resampler state
-    this._acc = 0;
-    this._cnt = 0;
-    this._phase = 0;
-    this._pcm = [];
-
     this.playerCtx = null;
+    this.playerNode = null;
     this.analyserNode = null;
     this.playbackAnalyser = null;
-    this.nextPlayTime = 0;
-    this.activeSources = [];
-    this.pendingAudioBuffers = []; // Unscheduled buffer queue when exceeding maxLookaheadSec
     this.animFrameId = null;
     this.isPlaying = false;
-    this.currentPlaybackRms = 0;
-    this.playbackGeneration = 0; // Monotonic generation ID for playback turn isolation
-    this.queuedBytesCount = 0;
-    this.maxLookaheadSec = 1.5; // Max allowable scheduled audio buffer ahead of currentTime
-    // M7.4.4: Bounded lossless playback queue configuration
-    // 24 kHz 16-bit mono PCM = 48,000 bytes/sec.
-    // 4 MB holds ~87 seconds of continuous audio response without mid-turn chunk eviction.
-    this.maxQueuedBytes = 4194304; // 4 MB safety ceiling
-    this.maxPendingChunks = 2000;  // 2,000 chunks safety ceiling (~60-120s of responses)
+    this.playbackGeneration = 0;
+    this._dryTimer = null;
+    this._workletsReady = false;
 
-    // M7.4.4 / M7.4.5: Focused playback diagnostics counters & turn instrumentation
+    this.maxQueuedBytes = 4194304; // 4 MB safety ceiling (~87 s)
+    this.pushedSamples = 0;
+    this.workletStats = { queuedSamples: 0, chunks: 0, consumed: 0, done: 0, prebufferSec: prebufferSec };
+
     this.diagnostics = {
       totalReceivedChunks: 0,
       totalScheduledChunks: 0,
@@ -156,6 +297,8 @@ export class AudioPipeline {
       turnScheduledDurationSec: 0,
       turnCount: 0,
       underrunEvents: 0,
+      lastChunkArrival: 0,
+      maxInterArrivalMs: 0,
     };
 
     this._deviceChangeHandler = () => {
@@ -181,37 +324,28 @@ export class AudioPipeline {
     const prevAgc = this.micConfig.autoGainControl;
 
     this.micConfig = { ...this.micConfig, ...newConfig };
-    if (newConfig.sensitivity !== undefined) {
-      this.setSensitivity(newConfig.sensitivity);
-    }
+    if (newConfig.sensitivity !== undefined) this.setSensitivity(newConfig.sensitivity);
 
-    // Try applying track constraints dynamically if track supports applyConstraints
     const deviceChanged = newConfig.deviceId !== undefined && newConfig.deviceId !== prevDeviceId;
     const constraintsChanged =
-      newConfig.echoCancellation !== undefined && newConfig.echoCancellation !== prevEcho ||
-      newConfig.noiseSuppression !== undefined && newConfig.noiseSuppression !== prevNoise ||
-      newConfig.autoGainControl !== undefined && newConfig.autoGainControl !== prevAgc;
+      (newConfig.echoCancellation !== undefined && newConfig.echoCancellation !== prevEcho) ||
+      (newConfig.noiseSuppression !== undefined && newConfig.noiseSuppression !== prevNoise) ||
+      (newConfig.autoGainControl !== undefined && newConfig.autoGainControl !== prevAgc);
 
     if (this.micStream && this.activeTrack) {
       if (deviceChanged) {
-        console.log('[AUDIO] Device changed, restarting mic stream...');
         this.stopMic();
         await this.startMic();
       } else if (constraintsChanged) {
         try {
-          const trackConstraints = {
+          if (typeof this.activeTrack.applyConstraints !== 'function') throw new Error('applyConstraints not supported');
+          await this.activeTrack.applyConstraints({
             echoCancellation: this.micConfig.echoCancellation !== false,
             noiseSuppression: this.micConfig.noiseSuppression !== false,
             autoGainControl: Boolean(this.micConfig.autoGainControl),
-          };
-          if (typeof this.activeTrack.applyConstraints === 'function') {
-            await this.activeTrack.applyConstraints(trackConstraints);
-            console.log('[AUDIO] Applied updated track constraints dynamically:', this.getActiveTrackSettings());
-          } else {
-            throw new Error('applyConstraints not supported');
-          }
+          });
         } catch (e) {
-          console.log('[AUDIO] applyConstraints failed or unsupported, restarting stream:', e.message);
+          console.log('[AUDIO] applyConstraints failed, restarting stream:', e.message);
           this.stopMic();
           await this.startMic();
         }
@@ -220,9 +354,7 @@ export class AudioPipeline {
   }
 
   async getAudioInputDevices() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-      return [];
-    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       return devices.filter((d) => d.kind === 'audioinput');
@@ -233,9 +365,7 @@ export class AudioPipeline {
   }
 
   getActiveTrackSettings() {
-    if (this.activeTrack && typeof this.activeTrack.getSettings === 'function') {
-      return this.activeTrack.getSettings();
-    }
+    if (this.activeTrack && typeof this.activeTrack.getSettings === 'function') return this.activeTrack.getSettings();
     return null;
   }
 
@@ -253,6 +383,9 @@ export class AudioPipeline {
 
   async initAudioContexts() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass || !window.AudioWorkletNode) {
+      throw new Error('This browser does not support AudioWorklet');
+    }
     if (!this.audioCtx) {
       try {
         this.audioCtx = new AudioContextClass({ sampleRate: TARGET_RATE });
@@ -261,7 +394,12 @@ export class AudioPipeline {
       }
     }
     if (!this.playerCtx) {
-      this.playerCtx = new AudioContextClass({ sampleRate: 24000 });
+      // 'playback' latency hint = larger output buffer, more tolerant of main-thread load
+      try {
+        this.playerCtx = new AudioContextClass({ sampleRate: PLAYBACK_RATE, latencyHint: 'playback' });
+      } catch (e) {
+        this.playerCtx = new AudioContextClass({ sampleRate: PLAYBACK_RATE });
+      }
       this.analyserNode = this.playerCtx.createAnalyser();
       this.analyserNode.fftSize = 256;
       this.analyserNode.smoothingTimeConstant = 0.5;
@@ -274,39 +412,24 @@ export class AudioPipeline {
       this.playbackAnalyser.connect(this.playerCtx.destination);
     }
 
-    if (!this.watchdog) {
-      this.watchdog = setInterval(() => {
-        if (this.isPlaying && this.playerCtx && this.playerCtx.currentTime > this.nextPlayTime + 0.4 && this.pendingAudioBuffers.length === 0) {
-          this.activeSources = [];
-          this._setPlaying(false);
-        }
-      }, 300);
+    if (!this._workletsReady) {
+      await addWorkletFromSource(this.audioCtx, CAPTURE_WORKLET);
+      await addWorkletFromSource(this.playerCtx, PLAYER_WORKLET);
+      this._createPlayerNode();
+      this._workletsReady = true;
     }
 
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
-      try {
-        await this.audioCtx.resume();
-      } catch (e) {
-        console.warn('[AUDIO] audioCtx resume failed:', e.message);
-      }
-    }
-    if (this.playerCtx && this.playerCtx.state === 'suspended') {
-      try {
-        await this.playerCtx.resume();
-      } catch (e) {
-        console.warn('[AUDIO] playerCtx resume failed:', e.message);
+    for (const ctx of [this.audioCtx, this.playerCtx]) {
+      if (ctx && ctx.state === 'suspended') {
+        try { await ctx.resume(); } catch (e) { console.warn('[AUDIO] resume failed:', e.message); }
       }
     }
 
-    // Browser tab visibility change handling: resume audio contexts if tab was backgrounded/suspended
     if (typeof document !== 'undefined' && !this._visibilityHandler) {
       this._visibilityHandler = () => {
         if (document.visibilityState === 'visible') {
-          if (this.audioCtx && this.audioCtx.state === 'suspended') {
-            this.audioCtx.resume().catch((e) => console.warn('[AUDIO] audioCtx resume failed on visibilitychange:', e.message));
-          }
-          if (this.playerCtx && this.playerCtx.state === 'suspended') {
-            this.playerCtx.resume().catch((e) => console.warn('[AUDIO] playerCtx resume failed on visibilitychange:', e.message));
+          for (const ctx of [this.audioCtx, this.playerCtx]) {
+            if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => { });
           }
         }
       };
@@ -316,11 +439,61 @@ export class AudioPipeline {
     if (!this.animFrameId) this._startVisualizerLoop();
   }
 
+  _createPlayerNode() {
+    this.playerNode = new AudioWorkletNode(this.playerCtx, 'player-processor', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: { prebufferSec: this.prebufferSec, maxPrebufferSec: this.maxPrebufferSec },
+    });
+    this.playerNode.port.onmessage = (e) => this._onPlayerMessage(e.data);
+    this.playerNode.connect(this.analyserNode);
+  }
+
+  _onPlayerMessage(m) {
+    switch (m.type) {
+      case 'start':
+        this._cancelDryTimer();
+        this._setPlaying(true);
+        break;
+      case 'dry':
+        // Ran out of audio mid-stream; give the network a moment before declaring "not speaking"
+        this._cancelDryTimer();
+        this._dryTimer = setTimeout(() => this._setPlaying(false), 1200);
+        break;
+      case 'drained':
+        this._cancelDryTimer();
+        this._setPlaying(false);
+        break;
+      case 'underrun':
+        this.diagnostics.underrunEvents++;
+        this.workletStats.prebufferSec = m.prebufferSec;
+        console.warn(`[AUDIO PLAYBACK] Underrun #${this.diagnostics.underrunEvents} -> jitter buffer now ${Math.round(m.prebufferSec * 1000)} ms`);
+        break;
+      case 'stats': {
+        this.workletStats = m;
+        this.diagnostics.totalCompletedChunks = m.done;
+        const bytes = Math.max(0, this.pushedSamples - m.consumed) * 2;
+        if (bytes > this.diagnostics.maxObservedQueueBytes) this.diagnostics.maxObservedQueueBytes = bytes;
+        if (m.chunks > this.diagnostics.maxObservedPendingChunks) this.diagnostics.maxObservedPendingChunks = m.chunks;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  _cancelDryTimer() {
+    if (this._dryTimer) {
+      clearTimeout(this._dryTimer);
+      this._dryTimer = null;
+    }
+  }
+
   async startMic() {
     if (this.micStream || this.micStarting) return;
     this.micStarting = true;
     try {
-      console.log('[AUDIO] Requesting microphone access with config:', this.micConfig);
       await this.initAudioContexts();
 
       const audioConstraints = {
@@ -329,33 +502,23 @@ export class AudioPipeline {
         noiseSuppression: this.micConfig.noiseSuppression !== false,
         autoGainControl: Boolean(this.micConfig.autoGainControl),
       };
+      if (this.micConfig.deviceId) audioConstraints.deviceId = { exact: this.micConfig.deviceId };
 
-      if (this.micConfig.deviceId) {
-        audioConstraints.deviceId = { exact: this.micConfig.deviceId };
-      }
-
-      this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
-      });
+      this.micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
 
       const audioTracks = this.micStream.getAudioTracks();
       if (audioTracks.length > 0) {
         this.activeTrack = audioTracks[0];
-        console.log('[AUDIO] Active microphone track label:', this.activeTrack.label);
-        console.log('[AUDIO] Active track settings:', this.activeTrack.getSettings());
-
+        console.log('[AUDIO] Active microphone:', this.activeTrack.label, this.activeTrack.getSettings());
         this.activeTrack.onended = () => {
           console.warn('[AUDIO] Microphone track ended/disconnected.');
-          if (this.onError) {
-            this.onError(new Error('Microphone disconnected or track ended'));
-          }
+          if (this.onError) this.onError(new Error('Microphone disconnected or track ended'));
           this.stopMic();
         };
       }
 
       this.micSource = this.audioCtx.createMediaStreamSource(this.micStream);
 
-      // Configurable sensitivity gain node
       this.micGainNode = this.audioCtx.createGain();
       this.micGainNode.gain.setValueAtTime(this.sensitivity, this.audioCtx.currentTime);
 
@@ -363,62 +526,31 @@ export class AudioPipeline {
       this.micAnalyser.fftSize = 256;
       this.micAnalyser.smoothingTimeConstant = 0.2;
 
-      this.micSource.connect(this.micGainNode);
-      this.micGainNode.connect(this.micAnalyser);
-
-      this._acc = 0;
-      this._cnt = 0;
-      this._phase = 0;
-      this._pcm = [];
-
-      // Process in smaller blocks (1024 or 2048) to feed 512-sample (32 ms) chunks promptly
-      const bufferSize = 2048;
-      this.scriptNode = this.audioCtx.createScriptProcessor(bufferSize, 1, 1);
-      this.scriptNode.onaudioprocess = (e) => {
-        const input = e.inputBuffer.getChannelData(0);
-        const ratio = this.audioCtx.sampleRate / TARGET_RATE;
-
-        for (let i = 0; i < input.length; i++) {
-          this._acc += input[i];
-          this._cnt++;
-          this._phase += 1;
-          if (this._phase >= ratio) {
-            const s = Math.max(-1, Math.min(1, this._acc / this._cnt));
-            this._pcm.push(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767));
-            this._acc = 0;
-            this._cnt = 0;
-            this._phase -= ratio;
-          }
-        }
-
-        // Deliver CHUNK_SAMPLES (512 samples = 32 ms at 16 kHz)
-        while (this._pcm.length >= CHUNK_SAMPLES) {
-          const samples = this._pcm.splice(0, CHUNK_SAMPLES);
-          const int16Array = new Int16Array(samples);
-          let sumSq = 0;
-          for (let i = 0; i < int16Array.length; i++) {
-            sumSq += int16Array[i] * int16Array[i];
-          }
-          const rms = Math.sqrt(sumSq / int16Array.length);
-          const playbackRms = this.getPlaybackRms();
-          if (this.onAudioChunk) {
-            this.onAudioChunk(int16Array.buffer, rms, this.isPlaying, playbackRms);
-          }
-        }
+      this.captureNode = new AudioWorkletNode(this.audioCtx, 'capture-processor', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        processorOptions: { targetRate: TARGET_RATE, chunkSamples: CHUNK_SAMPLES },
+      });
+      this.captureNode.port.onmessage = (e) => {
+        if (this.onAudioChunk) this.onAudioChunk(e.data.buf, e.data.rms, this.isPlaying, 0);
       };
 
-      this.micGainNode.connect(this.scriptNode);
-      const silentGain = this.audioCtx.createGain();
-      silentGain.gain.value = 0;
-      this.scriptNode.connect(silentGain);
-      silentGain.connect(this.audioCtx.destination);
+      this.micSource.connect(this.micGainNode);
+      this.micGainNode.connect(this.micAnalyser);
+      this.micGainNode.connect(this.captureNode);
 
-      console.log('[AUDIO] Mic stream processing active (16 kHz Int16, 32 ms chunks).');
+      // Keep the worklet in the render graph (silent sink)
+      this.silentGain = this.audioCtx.createGain();
+      this.silentGain.gain.value = 0;
+      this.captureNode.connect(this.silentGain);
+      this.silentGain.connect(this.audioCtx.destination);
+
+      console.log(`[AUDIO] Mic worklet active (ctx ${this.audioCtx.sampleRate} Hz -> 16 kHz Int16, 32 ms chunks).`);
     } catch (err) {
       this.stopMic();
-      if (this.onError) {
-        this.onError(err);
-      }
+      if (this.onError) this.onError(err);
       throw err;
     } finally {
       this.micStarting = false;
@@ -426,9 +558,13 @@ export class AudioPipeline {
   }
 
   stopMic() {
-    if (this.scriptNode) {
-      try { this.scriptNode.disconnect(); } catch (e) { }
-      this.scriptNode = null;
+    if (this.captureNode) {
+      try { this.captureNode.port.onmessage = null; this.captureNode.disconnect(); } catch (e) { }
+      this.captureNode = null;
+    }
+    if (this.silentGain) {
+      try { this.silentGain.disconnect(); } catch (e) { }
+      this.silentGain = null;
     }
     if (this.micGainNode) {
       try { this.micGainNode.disconnect(); } catch (e) { }
@@ -442,208 +578,91 @@ export class AudioPipeline {
       this.micStream.getTracks().forEach((track) => track.stop());
       this.micStream = null;
     }
+    this.micAnalyser = null;
     this.activeTrack = null;
-    this._pcm = [];
   }
 
   queueAudioChunk(arrayBuffer, targetGeneration = null) {
-    if (!this.playerCtx) return;
+    if (!this.playerCtx || !this.playerNode) return;
 
-    this.diagnostics.totalReceivedChunks++;
+    const d = this.diagnostics;
+    d.totalReceivedChunks++;
 
-    // Check generation ownership: if chunk was targeted to an older interrupted generation, drop it
+    const now = performance.now();
+    if (d.lastChunkArrival) {
+      const gap = now - d.lastChunkArrival;
+      if (this.isPlaying && gap > d.maxInterArrivalMs) d.maxInterArrivalMs = Math.round(gap);
+    }
+    d.lastChunkArrival = now;
+
     if (targetGeneration !== null && targetGeneration !== this.playbackGeneration) {
-      this.diagnostics.invalidatedOnGeneration++;
-      this.diagnostics.lastRejectionReason = `Stale generation: target ${targetGeneration} !== active ${this.playbackGeneration}`;
+      d.invalidatedOnGeneration++;
+      d.lastRejectionReason = `Stale generation: target ${targetGeneration} !== active ${this.playbackGeneration}`;
       return;
     }
 
     const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
     if (usableBytes < 2) {
-      this.diagnostics.rejectedChunks++;
-      this.diagnostics.lastRejectionReason = `Invalid byte length: ${arrayBuffer.byteLength}`;
+      d.rejectedChunks++;
+      d.lastRejectionReason = `Invalid byte length: ${arrayBuffer.byteLength}`;
       return;
     }
 
-    this.diagnostics.turnReceivedBytes += usableBytes;
-
-    // M7.4.4: Bounded lossless queue protection.
-    // NEVER evict the oldest pending chunk (no .shift() on overflow).
-    // If the safety ceiling (4 MB) is ever reached, reject new incoming chunks at the boundary
-    // rather than destroying the integrity of already queued in-order speech.
-    if (this.queuedBytesCount + usableBytes > this.maxQueuedBytes || this.pendingAudioBuffers.length >= this.maxPendingChunks) {
-      this.diagnostics.droppedOnOverflow++;
-      this.diagnostics.overflowEvents++;
-      this.diagnostics.lastRejectionReason = `Safety queue ceiling exceeded (${this.queuedBytesCount} bytes, ${this.pendingAudioBuffers.length} pending chunks)`;
-      console.warn(`[AUDIO PLAYBACK] ${this.diagnostics.lastRejectionReason}. Rejected incoming chunk to preserve queued audio integrity.`);
+    const queuedBytes = Math.max(0, this.pushedSamples - this.workletStats.consumed) * 2;
+    if (queuedBytes + usableBytes > this.maxQueuedBytes) {
+      d.droppedOnOverflow++;
+      d.overflowEvents++;
+      d.lastRejectionReason = `Safety queue ceiling exceeded (${queuedBytes} bytes)`;
+      console.warn(`[AUDIO PLAYBACK] ${d.lastRejectionReason}. Rejected incoming chunk.`);
       return;
     }
 
-    const int16View = new Int16Array(arrayBuffer, 0, usableBytes / 2);
-    const float32Data = new Float32Array(int16View.length);
-    for (let i = 0; i < int16View.length; i++) {
-      float32Data[i] = int16View[i] / 32768.0;
-    }
+    const int16 = new Int16Array(arrayBuffer, 0, usableBytes / 2);
+    const f32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768.0;
 
-    let audioBuffer;
-    try {
-      audioBuffer = this.playerCtx.createBuffer(1, float32Data.length, 24000);
-      audioBuffer.getChannelData(0).set(float32Data);
-    } catch (e) {
-      this.diagnostics.rejectedChunks++;
-      this.diagnostics.lastRejectionReason = `Failed to create AudioBuffer: ${e.message}`;
-      console.warn('[AUDIO PLAYBACK]', this.diagnostics.lastRejectionReason);
-      return;
-    }
+    d.turnReceivedBytes += usableBytes;
+    d.turnScheduledDurationSec += f32.length / PLAYBACK_RATE;
+    d.totalScheduledChunks++;
+    this.pushedSamples += f32.length;
+    this._cancelDryTimer();
 
-    const currentTime = this.playerCtx.currentTime;
-    // Resynchronize nextPlayTime if it fell behind or if both active and pending queues are empty
-    if (this.nextPlayTime < currentTime || (this.activeSources.length === 0 && this.pendingAudioBuffers.length === 0)) {
-      this.nextPlayTime = currentTime;
-    }
-
-    // Lookahead check: if nextPlayTime is beyond currentTime + maxLookaheadSec,
-    // place into pendingAudioBuffers without clamping or stacking timestamps!
-    if (this.nextPlayTime > currentTime + this.maxLookaheadSec) {
-      this.pendingAudioBuffers.push({
-        audioBuffer,
-        byteLength: usableBytes,
-        generation: this.playbackGeneration,
-      });
-      this.queuedBytesCount += usableBytes;
-
-      if (this.queuedBytesCount > this.diagnostics.maxObservedQueueBytes) {
-        this.diagnostics.maxObservedQueueBytes = this.queuedBytesCount;
-      }
-      if (this.pendingAudioBuffers.length > this.diagnostics.maxObservedPendingChunks) {
-        this.diagnostics.maxObservedPendingChunks = this.pendingAudioBuffers.length;
-      }
-
-      this._setPlaying(true);
-      return;
-    }
-
-    this._scheduleBuffer(audioBuffer, usableBytes, this.playbackGeneration);
+    this.playerNode.port.postMessage({ type: 'push', data: f32 }, [f32.buffer]);
   }
 
-  _scheduleBuffer(audioBuffer, usableBytes, generation) {
-    if (!this.playerCtx || generation !== this.playbackGeneration) {
-      this.diagnostics.invalidatedOnGeneration++;
-      return;
-    }
-
-    const source = this.playerCtx.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(this.analyserNode);
-
-    const currentTime = this.playerCtx.currentTime;
-    if (this.nextPlayTime < currentTime) {
-      this.nextPlayTime = currentTime;
-    }
-
-    try {
-      source.start(this.nextPlayTime);
-      this.nextPlayTime += audioBuffer.duration;
-      this.diagnostics.turnScheduledDurationSec += audioBuffer.duration;
-    } catch (e) {
-      this.diagnostics.rejectedChunks++;
-      this.diagnostics.lastRejectionReason = `Failed to start buffer source: ${e.message}`;
-      console.warn('[AUDIO PLAYBACK]', this.diagnostics.lastRejectionReason);
-      return;
-    }
-
-    this.activeSources.push(source);
-    this.queuedBytesCount += usableBytes;
-    this.diagnostics.totalScheduledChunks++;
-
-    if (this.queuedBytesCount > this.diagnostics.maxObservedQueueBytes) {
-      this.diagnostics.maxObservedQueueBytes = this.queuedBytesCount;
-    }
-
-    this._setPlaying(true);
-
-    source.onended = () => {
-      // Ignore onended if belonging to an older, cleared generation
-      if (this.playbackGeneration !== generation) return;
-
-      const idx = this.activeSources.indexOf(source);
-      if (idx !== -1) this.activeSources.splice(idx, 1);
-      this.queuedBytesCount = Math.max(0, this.queuedBytesCount - usableBytes);
-      this.diagnostics.totalCompletedChunks++;
-
-      // Drain any pending buffers that now fit within the lookahead window
-      this._drainPendingBuffers();
-
-      if (this.activeSources.length === 0 && this.pendingAudioBuffers.length === 0) {
-        this._setPlaying(false);
-      }
-    };
-  }
-
-  _drainPendingBuffers() {
-    if (!this.playerCtx || this.pendingAudioBuffers.length === 0) return;
-
-    const currentTime = this.playerCtx.currentTime;
-    while (this.pendingAudioBuffers.length > 0) {
-      if (this.nextPlayTime < currentTime) {
-        this.nextPlayTime = currentTime;
-      }
-      if (this.nextPlayTime > currentTime + this.maxLookaheadSec) {
-        break;
-      }
-      const item = this.pendingAudioBuffers.shift();
-      // Drop item if it belongs to an older generation
-      if (item.generation === this.playbackGeneration) {
-        // Decrement queuedBytesCount because _scheduleBuffer will re-add it
-        this.queuedBytesCount = Math.max(0, this.queuedBytesCount - item.byteLength);
-        this._scheduleBuffer(item.audioBuffer, item.byteLength, item.generation);
-      } else {
-        this.queuedBytesCount = Math.max(0, this.queuedBytesCount - item.byteLength);
-        this.diagnostics.invalidatedOnGeneration++;
-      }
-    }
+  // Call when the server says the model turn is finished (lets short replies start without waiting
+  // for the prebuffer, and distinguishes "reply ended" from "network stalled").
+  markTurnEnd() {
+    if (this.playerNode) this.playerNode.port.postMessage({ type: 'end' });
   }
 
   clear() {
-    this.playbackGeneration++; // Monotonically advance generation ID to invalidate any stale chunks or callbacks
-    const sources = this.activeSources;
-    const pendingCount = this.pendingAudioBuffers.length;
-    if (pendingCount > 0) {
-      this.diagnostics.invalidatedOnGeneration += pendingCount;
-    }
-    this.activeSources = [];
-    this.pendingAudioBuffers = [];
-    this.queuedBytesCount = 0;
+    this.playbackGeneration++;
+    this._cancelDryTimer();
+    if (this.playerNode) this.playerNode.port.postMessage({ type: 'clear' });
+    this.diagnostics.invalidatedOnGeneration += this.workletStats.chunks || 0;
+    this.pushedSamples = 0;
+    this.workletStats = { ...this.workletStats, queuedSamples: 0, chunks: 0, consumed: 0 };
     this.diagnostics.turnReceivedBytes = 0;
     this.diagnostics.turnScheduledDurationSec = 0;
-
-    for (const src of sources) {
-      try {
-        src.onended = null;
-        src.stop();
-        src.disconnect();
-      } catch (e) { }
-    }
-
-    if (this.playerCtx) {
-      this.nextPlayTime = this.playerCtx.currentTime;
-    }
     this._setPlaying(false);
     if (this.onVolumeLevel) this.onVolumeLevel(0);
   }
 
   getPlaybackDiagnostics() {
+    const queuedSamples = Math.max(0, this.pushedSamples - this.workletStats.consumed);
     return {
       ...this.diagnostics,
-      currentPendingChunks: this.pendingAudioBuffers.length,
-      currentActiveSources: this.activeSources.length,
-      currentQueuedBytes: this.queuedBytesCount,
+      currentPendingChunks: this.workletStats.chunks || 0,
+      currentActiveSources: 0,
+      currentQueuedBytes: queuedSamples * 2,
       playbackGeneration: this.playbackGeneration,
       isPlaying: this.isPlaying,
-      lookaheadRemainingSec: this.playerCtx ? Math.max(0, this.nextPlayTime - this.playerCtx.currentTime) : 0,
+      lookaheadRemainingSec: queuedSamples / PLAYBACK_RATE,
+      prebufferMs: Math.round((this.workletStats.prebufferSec || 0) * 1000),
       audioCtxState: this.playerCtx ? this.playerCtx.state : 'uninitialized',
       currentTime: this.playerCtx ? this.playerCtx.currentTime : 0,
-      nextPlayTime: this.nextPlayTime,
+      nextPlayTime: 0,
     };
   }
 
@@ -651,16 +670,14 @@ export class AudioPipeline {
     const diag = this.getPlaybackDiagnostics();
     console.log(
       `[PLAYBACK TURN SUMMARY${turnLabel ? ' - ' + turnLabel : ''}] ` +
-      `Rx: ${diag.totalReceivedChunks} chunks (${diag.turnReceivedBytes} bytes) | ` +
-      `Sched: ${diag.totalScheduledChunks} chunks (${diag.turnScheduledDurationSec.toFixed(2)}s) | ` +
-      `Done: ${diag.totalCompletedChunks} chunks | ` +
-      `Pending: ${diag.currentPendingChunks} chunks (${diag.currentQueuedBytes} bytes) | ` +
-      `Dropped: ${diag.droppedOnOverflow} | Inv: ${diag.invalidatedOnGeneration} | ` +
-      `MaxBytes: ${diag.maxObservedQueueBytes} | CtxState: ${diag.audioCtxState}`
+      `Rx: ${diag.totalReceivedChunks} chunks (${diag.turnReceivedBytes} bytes, ${diag.turnScheduledDurationSec.toFixed(2)}s) | ` +
+      `Done: ${diag.totalCompletedChunks} | Pending: ${diag.currentPendingChunks} | ` +
+      `Underruns: ${diag.underrunEvents} | Jitter buf: ${diag.prebufferMs} ms | ` +
+      `MaxGap: ${diag.maxInterArrivalMs} ms | Dropped: ${diag.droppedOnOverflow} | CtxState: ${diag.audioCtxState}`
     );
-    // Reset turn accumulators for the next turn
     this.diagnostics.turnReceivedBytes = 0;
     this.diagnostics.turnScheduledDurationSec = 0;
+    this.diagnostics.maxInterArrivalMs = 0;
     this.diagnostics.turnCount++;
   }
 
@@ -671,36 +688,49 @@ export class AudioPipeline {
     }
   }
 
+  // Visualizer loop: analysers are read every frame, but React is only notified ~20x/s and only on
+  // meaningful change. (Per-frame setState on the App component was re-rendering the whole tree and
+  // the three.js scene 120x/s, which starves the main thread.)
   _startVisualizerLoop() {
-    const aiData = new Uint8Array(this.analyserNode ? this.analyserNode.frequencyBinCount : 128);
+    const aiData = new Uint8Array(128);
     const micData = new Uint8Array(128);
+    let lastEmit = 0;
+    let lastAi = -1;
+    let lastMic = -1;
 
-    const loop = () => {
-      if (this.isPlaying && this.analyserNode) {
-        this.analyserNode.getByteTimeDomainData(aiData);
-        let sum = 0;
-        for (let i = 0; i < aiData.length; i++) {
-          const norm = (aiData[i] - 128) / 128.0;
-          sum += norm * norm;
+    const loop = (t) => {
+      if (t - lastEmit >= 50) {
+        lastEmit = t;
+
+        let ai = 0;
+        if (this.isPlaying && this.analyserNode) {
+          this.analyserNode.getByteTimeDomainData(aiData);
+          let sum = 0;
+          for (let i = 0; i < aiData.length; i++) {
+            const norm = (aiData[i] - 128) / 128.0;
+            sum += norm * norm;
+          }
+          ai = Math.min(1, Math.sqrt(sum / aiData.length) * 5.0);
         }
-        const rms = Math.sqrt(sum / aiData.length);
-        if (this.onVolumeLevel) this.onVolumeLevel(Math.min(1, rms * 5.0));
-      } else if (this.onVolumeLevel) {
-        this.onVolumeLevel(0);
-      }
-
-      if (this.micAnalyser) {
-        this.micAnalyser.getByteTimeDomainData(micData);
-        let micSum = 0;
-        for (let i = 0; i < micData.length; i++) {
-          const norm = (micData[i] - 128) / 128.0;
-          micSum += norm * norm;
+        if (this.onVolumeLevel && Math.abs(ai - lastAi) > 0.02 || (ai === 0 && lastAi !== 0)) {
+          lastAi = ai;
+          if (this.onVolumeLevel) this.onVolumeLevel(ai);
         }
-        const micRms = Math.sqrt(micSum / micData.length);
-        // Expose normalized 0-1 live level
-        if (this.onMicLevel) this.onMicLevel(Math.min(1, micRms * 5.5));
-      }
 
+        if (this.micAnalyser) {
+          this.micAnalyser.getByteTimeDomainData(micData);
+          let micSum = 0;
+          for (let i = 0; i < micData.length; i++) {
+            const norm = (micData[i] - 128) / 128.0;
+            micSum += norm * norm;
+          }
+          const mic = Math.min(1, Math.sqrt(micSum / micData.length) * 5.5);
+          if (this.onMicLevel && Math.abs(mic - lastMic) > 0.02) {
+            lastMic = mic;
+            this.onMicLevel(mic);
+          }
+        }
+      }
       this.animFrameId = requestAnimationFrame(loop);
     };
 
@@ -718,7 +748,7 @@ export class AudioPipeline {
     this.stopMic();
     this.clear();
     if (this.animFrameId) cancelAnimationFrame(this.animFrameId);
-    if (this.watchdog) clearInterval(this.watchdog);
+    if (this.playerNode) { try { this.playerNode.disconnect(); } catch (e) { } this.playerNode = null; }
     if (this.audioCtx) this.audioCtx.close();
     if (this.playerCtx) this.playerCtx.close();
   }

@@ -16,7 +16,8 @@
   padding: 0;
 }
 
-body, html {
+body,
+html {
   width: 100vw;
   height: 100vh;
   background-color: var(--bg-color);
@@ -30,7 +31,7 @@ body::before {
   content: "";
   position: absolute;
   inset: 0;
-  background-image: 
+  background-image:
     linear-gradient(rgba(2, 132, 199, 0.04) 1px, transparent 1px),
     linear-gradient(90deg, rgba(2, 132, 199, 0.04) 1px, transparent 1px);
   background-size: 40px 40px;
@@ -148,12 +149,35 @@ body::before {
   transition: all 0.3s ease;
 }
 
-.state-pill.idle .state-dot { background-color: var(--primary-blue); box-shadow: 0 0 8px rgba(2, 132, 199, 0.5); }
-.state-pill.hearing .state-dot { background-color: var(--accent-purple); box-shadow: 0 0 10px rgba(147, 51, 234, 0.6); }
-.state-pill.hearing { border-color: rgba(147, 51, 234, 0.4); color: #7e22ce; }
-.state-pill.speaking .state-dot { background-color: var(--accent-green); box-shadow: 0 0 10px rgba(22, 163, 74, 0.6); }
-.state-pill.speaking { border-color: rgba(22, 163, 74, 0.4); color: #15803d; }
-.state-pill.offline .state-dot { background-color: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.5); }
+.state-pill.idle .state-dot {
+  background-color: var(--primary-blue);
+  box-shadow: 0 0 8px rgba(2, 132, 199, 0.5);
+}
+
+.state-pill.hearing .state-dot {
+  background-color: var(--accent-purple);
+  box-shadow: 0 0 10px rgba(147, 51, 234, 0.6);
+}
+
+.state-pill.hearing {
+  border-color: rgba(147, 51, 234, 0.4);
+  color: #7e22ce;
+}
+
+.state-pill.speaking .state-dot {
+  background-color: var(--accent-green);
+  box-shadow: 0 0 10px rgba(22, 163, 74, 0.6);
+}
+
+.state-pill.speaking {
+  border-color: rgba(22, 163, 74, 0.4);
+  color: #15803d;
+}
+
+.state-pill.offline .state-dot {
+  background-color: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
+}
 
 .ctrl-btn {
   background: rgba(255, 255, 255, 0.9);
@@ -236,8 +260,15 @@ body::before {
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(-6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .settings-header {
@@ -508,14 +539,54 @@ body::before {
   text-transform: uppercase;
 }
 
-.hud-pill.connected { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; }
-.hud-pill.ready { background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid #10b981; }
-.hud-pill.connecting { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
-.hud-pill.reconnecting { background: rgba(245, 158, 11, 0.25); color: #fbbf24; border: 1px solid #f59e0b; }
-.hud-pill.disconnected, .hud-pill.offline { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
-.hud-pill.speaking { background: rgba(2, 132, 199, 0.25); color: #38bdf8; border: 1px solid #0284c7; }
-.hud-pill.hearing { background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid #10b981; }
-.hud-pill.thinking { background: rgba(147, 51, 234, 0.25); color: #c084fc; border: 1px solid #9333ea; }
+.hud-pill.connected {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border: 1px solid #10b981;
+}
+
+.hud-pill.ready {
+  background: rgba(16, 185, 129, 0.25);
+  color: #34d399;
+  border: 1px solid #10b981;
+}
+
+.hud-pill.connecting {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border: 1px solid #f59e0b;
+}
+
+.hud-pill.reconnecting {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fbbf24;
+  border: 1px solid #f59e0b;
+}
+
+.hud-pill.disconnected,
+.hud-pill.offline {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+  border: 1px solid #ef4444;
+}
+
+.hud-pill.speaking {
+  background: rgba(2, 132, 199, 0.25);
+  color: #38bdf8;
+  border: 1px solid #0284c7;
+}
+
+.hud-pill.hearing {
+  background: rgba(16, 185, 129, 0.25);
+  color: #34d399;
+  border: 1px solid #10b981;
+}
+
+.hud-pill.thinking {
+  background: rgba(147, 51, 234, 0.25);
+  color: #c084fc;
+  border: 1px solid #9333ea;
+}
 
 .hud-transcription-box {
   background: rgba(30, 41, 59, 0.7);
