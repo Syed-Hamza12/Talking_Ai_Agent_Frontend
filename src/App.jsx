@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import RobotExperienceScene from './Robot.jsx';
+import Showcase from './Showcase.jsx';
 
 // ---------------------------------------------------------------------------
 // The browser does NO audio any more. Python (voice_chat.py) owns mic, speaker,
@@ -87,6 +88,10 @@ export default function App() {
   const [showHud, setShowHud] = useState(false);
   const [hud, setHud] = useState({ rms: 0, floor: 0, thr: 0, far: 0, gate: false, ai_active: false, r_est: 0, underruns: 0 });
 
+  // Visual showcase state
+  const [visualMode, setVisualMode] = useState('HIDDEN'); // 'HIDDEN' | 'SHOWCASE_OPEN' | 'IMAGE_EXPANDED'
+  const [visualData, setVisualData] = useState(null);
+
   const wsRef = useRef(null);
   const meterFillRef = useRef(null);
   const lastEditRef = useRef(0);
@@ -170,7 +175,21 @@ export default function App() {
           setLiveUser('');
           setLiveAi('');
           setLastTurn({ user: '', ai: '' });
+          setVisualMode('HIDDEN');
+          setVisualData(null);
           showToast('New visitor - conversation cleared');
+          break;
+        case 'visual_action':
+          console.log('[CLIENT] Received visual_action:', m);
+          if (m.action === 'CLOSE_SHOWCASE' || m.mode === 'HIDDEN') {
+            setVisualMode('HIDDEN');
+            setVisualData(null);
+            showToast('Showcase closed');
+          } else {
+            setVisualMode(m.mode || 'SHOWCASE_OPEN');
+            setVisualData(m);
+            showToast(`Displaying ${m.product?.product_name || 'Product'}`);
+          }
           break;
         default:
           break;
@@ -295,11 +314,50 @@ export default function App() {
     );
   };
 
+  const handleAck = useCallback((ackObj) => {
+    send(ackObj);
+  }, [send]);
+
+  const handleNack = useCallback((nackObj) => {
+    send(nackObj);
+  }, [send]);
+
+  const handleCloseShowcase = useCallback(() => {
+    setVisualMode('HIDDEN');
+    setVisualData(null);
+  }, []);
+
+  const handleExpandImage = useCallback(() => {
+    setVisualMode('IMAGE_EXPANDED');
+  }, []);
+
+  const handleBackToShowcase = useCallback(() => {
+    setVisualMode('SHOWCASE_OPEN');
+  }, []);
+
   const connected = link === 'connected';
 
   return (
-    <div className="app-container">
-      <RobotExperienceScene state={robotState} levelsRef={levelsRef} />
+    <div className={`app-container ${visualMode !== 'HIDDEN' ? 'showcase-active' : ''}`}>
+      <div className={`main-stage ${visualMode === 'IMAGE_EXPANDED' ? 'stage-expanded' : visualMode === 'SHOWCASE_OPEN' ? 'stage-split' : 'stage-normal'}`}>
+        <div className="robot-pane">
+          <RobotExperienceScene state={robotState} levelsRef={levelsRef} />
+        </div>
+
+        {visualMode !== 'HIDDEN' && (
+          <div className="showcase-pane">
+            <Showcase
+              visualMode={visualMode}
+              visualData={visualData}
+              onAck={handleAck}
+              onNack={handleNack}
+              onClose={handleCloseShowcase}
+              onExpand={handleExpandImage}
+              onBackToShowcase={handleBackToShowcase}
+            />
+          </div>
+        )}
+      </div>
 
       <header className="top-bar">
         <div className="brand-section">
