@@ -842,15 +842,16 @@ body::before {
   flex-direction: column;
   padding: 85px 36px 36px 12px;
   z-index: 25;
-  animation: slideInRight 0.35s ease-out;
+  animation: fadeInSlideRight 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.5s ease, transform 0.5s ease;
 }
 
-.stage-expanded .showcase-pane {
-  width: 100%;
-  padding: 85px 40px 40px 40px;
+.stage-normal .showcase-pane {
+  opacity: 0;
+  pointer-events: none;
 }
 
-@keyframes slideInRight {
+@keyframes fadeInSlideRight {
   from {
     opacity: 0;
     transform: translateX(40px);
