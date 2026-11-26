@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import RobotExperienceScene from './Robot.jsx';
 import Showcase from './Showcase.jsx';
+import SampleCarouselBg from './SampleCarouselBg.jsx';
 
 // ---------------------------------------------------------------------------
 // The browser does NO audio any more. Python (voice_chat.py) owns mic, speaker,
@@ -28,10 +29,8 @@ const TOAST_TEXT = {
   ignored_backchannel: 'Ignored a short acknowledgement',
 };
 
-// sqrt scale so quiet and loud levels are both visible on the meter
 const pos = (v) => Math.min(100, Math.sqrt(Math.max(0, v) / 4000) * 100);
 
-// Live level meter with threshold markers (the main tuning tool for a noisy hall)
 function ThresholdMeter({ levelsRef }) {
   const fillRef = useRef(null);
   const thrRef = useRef(null);
@@ -73,8 +72,8 @@ function ThresholdMeter({ levelsRef }) {
 }
 
 export default function App() {
-  const [link, setLink] = useState('connecting'); // browser <-> python: connecting | connected | disconnected
-  const [conn, setConn] = useState('connecting'); // python <-> gemini
+  const [link, setLink] = useState('connecting');
+  const [conn, setConn] = useState('connecting');
   const [robotState, setRobotState] = useState('offline');
   const [muted, setMuted] = useState(false);
   const [settings, setSettings] = useState({});
@@ -88,8 +87,7 @@ export default function App() {
   const [showHud, setShowHud] = useState(false);
   const [hud, setHud] = useState({ rms: 0, floor: 0, thr: 0, far: 0, gate: false, ai_active: false, r_est: 0, underruns: 0 });
 
-  // Visual showcase state
-  const [visualMode, setVisualMode] = useState('HIDDEN'); // 'HIDDEN' | 'SHOWCASE_OPEN' | 'IMAGE_EXPANDED'
+  const [visualMode, setVisualMode] = useState('HIDDEN');
   const [visualData, setVisualData] = useState(null);
 
   const wsRef = useRef(null);
@@ -97,7 +95,6 @@ export default function App() {
   const lastEditRef = useRef(0);
   const lastHudRef = useRef(0);
   const toastTimerRef = useRef(null);
-  // Levels live in a ref (NOT state) so 20 updates/second never re-render React or the 3D scene.
   const levelsRef = useRef({
     ai: 0, mic: 0, tAi: 0, tMic: 0,
     raw: { rms: 0, thr: 0, barge_thr: 0, floor: 0, gate: false },
@@ -114,7 +111,6 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(''), 2200);
   };
 
-  // ---- WebSocket to Python (auto-reconnect) ----
   useEffect(() => {
     let closed = false;
     let retry = null;
@@ -131,7 +127,6 @@ export default function App() {
           if (m.last_turn) setLastTurn(m.last_turn);
           break;
         case 'settings':
-          // ignore echoes right after the operator moved a slider (prevents jitter)
           if (Date.now() - lastEditRef.current > 400) setSettings(m.settings || {});
           break;
         case 'state':
@@ -224,7 +219,6 @@ export default function App() {
     };
   }, []);
 
-  // ---- smooth the 20 Hz levels into 60 fps values for the robot + top-bar meter ----
   useEffect(() => {
     let id;
     const loop = () => {
@@ -242,7 +236,6 @@ export default function App() {
     return () => cancelAnimationFrame(id);
   }, []);
 
-  // ---- controls ----
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => { });
     else document.exitFullscreen().catch(() => { });
@@ -254,7 +247,6 @@ export default function App() {
     send({ type: 'set', key, value });
   };
 
-  // Keyboard (works while this page is focused): SPACE stop AI, R new visitor, M mute, F fullscreen
   useEffect(() => {
     const onKey = (e) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -270,7 +262,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [send]);
 
-  // group the settings schema for the panel
   const groups = [];
   schema.forEach((sp) => {
     let g = groups.find((x) => x.name === sp.group);
@@ -341,6 +332,7 @@ export default function App() {
     <div className={`app-container ${visualMode !== 'HIDDEN' ? 'showcase-active' : ''}`}>
       <div className={`main-stage ${visualMode === 'IMAGE_EXPANDED' ? 'stage-expanded' : visualMode === 'SHOWCASE_OPEN' ? 'stage-split' : 'stage-normal'}`}>
         <div className="robot-pane">
+          <SampleCarouselBg />
           <RobotExperienceScene state={robotState} levelsRef={levelsRef} />
         </div>
 
@@ -361,7 +353,7 @@ export default function App() {
 
       <header className="top-bar">
         <div className="brand-section">
-          <span className="logo-badge">EXPO 2026</span>
+          <img src="/assets/logo.svg" alt="Mustafa Enterprises Logo" className="brand-logo" />
           <div className="brand-titles-wrap">
             <span className="brand-title">MUSTAFA ENTERPRISES</span>
             <span className="brand-badge-pill">AI STALL RECEPTIONIST</span>
@@ -405,7 +397,6 @@ export default function App() {
 
       {toast && <div className="event-toast">{toast}</div>}
 
-      {/* Live captions for the audience */}
       {(liveUser || liveAi) && (
         <div className="caption-bar">
           {liveUser && <p className="cap-user"><strong>Visitor:</strong> {liveUser}</p>}
@@ -413,7 +404,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ---------------- Settings panel (sent live to Python) ---------------- */}
       {showSettings && (
         <div className="audio-settings-panel wide">
           <div className="settings-header">
@@ -441,7 +431,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ---------------- Operator HUD ---------------- */}
       {showHud && (
         <aside className="operator-hud-panel" aria-label="Operator Diagnostics">
           <div className="hud-header">
@@ -516,11 +505,10 @@ export default function App() {
         </aside>
       )}
 
-      {/* Shown until the Python voice engine is running */}
       {!connected && (
         <div className="start-overlay">
           <div className="brand-section" style={{ marginBottom: 12 }}>
-            <span className="logo-badge">EXPO 2026</span>
+            <img src="/assets/logo.svg" alt="Mustafa Enterprises Logo" className="brand-logo start-logo" />
             <span className="brand-title">MUSTAFA ENTERPRISES</span>
           </div>
           <p className="start-hint">

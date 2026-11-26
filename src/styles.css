@@ -380,8 +380,8 @@ body::before {
 .immersive-three-container {
   position: absolute;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   z-index: 1;
   pointer-events: none;
 }
@@ -856,6 +856,7 @@ body::before {
     opacity: 0;
     transform: translateX(40px);
   }
+
   to {
     opacity: 1;
     transform: translateX(0);
@@ -1101,4 +1102,137 @@ body::before {
   color: #0f172a;
   font-weight: 700;
   margin-top: 2px;
+}
+
+.brand-logo {
+  height: 44px;
+  width: auto;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.12));
+}
+
+.brand-logo.start-logo {
+  height: 64px;
+}
+
+/* ==========================================================================
+   BACKGROUND 2-ROW RIGHT-TO-LEFT SAMPLE CAROUSEL WALL (SEAMLESS INFINITE)
+   ========================================================================== */
+.immersive-three-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.sample-bg-wall {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 96px 0 46px 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.88;
+}
+
+.sample-marquee-row {
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+}
+
+.sample-marquee-track {
+  display: flex;
+  flex-wrap: nowrap;
+  width: max-content;
+}
+
+.sample-marquee-group {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  flex-shrink: 0;
+  will-change: transform;
+}
+
+.sample-marquee-track.speed-slow .sample-marquee-group {
+  animation: marqueeSeamlessRTL 95s linear infinite;
+}
+
+.sample-marquee-track.speed-slower .sample-marquee-group {
+  animation: marqueeSeamlessRTL 115s linear infinite;
+  animation-delay: -28s;
+}
+
+@keyframes marqueeSeamlessRTL {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+
+  100% {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+.sample-card-box {
+  width: 176px;
+  margin-right: 22px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(203, 213, 225, 0.9);
+  border-radius: 14px;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+  flex-shrink: 0;
+}
+
+.sample-card-img-wrap {
+  width: 100%;
+  height: 112px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sample-card-img-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sample-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sample-card-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #0284c7;
+}
+
+.sample-card-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1e293b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

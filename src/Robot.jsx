@@ -1,19 +1,26 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { buildGlossyRobot } from './robotModel.js';
 
 /**
- * High-End Cybernetic Enterprise Robot & 3D Wave Environment:
- * - Spherical White Glossy Robot with dark reflective visor, LED arched eyes, and expressive gesturing
- * - Listening to visitor: Vivid PURPLE lighting, eyes, and particle glow
- * - AI Speaking: Radiant GREEN lighting, mouth equalizer bar, and wave excitement
- * - Idle: Electric Cyan & Deep Sapphire
- * - Dense 3D fluid particle wave ocean (flowing cyan and gold particle streams)
- * - Volumetric lighting beams, floor grid, and cinematic depth
+ * Friendly Executive AI Virtual Receptionist (Head-Only, Transparent Canvas)
+ * Floats cleanly in front of the 2-row moving product sample background.
  */
-export default function RobotExperienceScene({ state = 'idle', level = 0, micLevel = 0, levelsRef = null }) {
-  const mountRef = useRef(null);
 
+const STATE_ACCENTS = {
+  idle: new THREE.Color(0x38bdf8),     // Soft sky blue
+  hearing: new THREE.Color(0xa855f7),  // Listening purple
+  thinking: new THREE.Color(0xf59e0b), // Thinking amber
+  speaking: new THREE.Color(0x22c55e), // Speaking green
+  offline: new THREE.Color(0x94a3b8),  // Muted slate
+};
+
+export default function RobotExperienceScene({
+  state = 'idle',
+  level = 0,
+  micLevel = 0,
+  levelsRef = null,
+}) {
+  const mountRef = useRef(null);
   const stateRef = useRef(state);
   const levelRef = useRef(level);
   const micLevelRef = useRef(micLevel);
@@ -29,272 +36,399 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
     let width = container.clientWidth || window.innerWidth;
     let height = container.clientHeight || window.innerHeight;
 
-    // 1. Scene, Camera, High-Precision WebGL Renderer (Pristine Luxury Studio White)
+    // 1. Scene, Camera & Transparent Studio Renderer
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0xf4f7fa, 0.0025);
 
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 1000);
-    camera.position.set(0, 0.15, 4.6);
+    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 100);
+    camera.position.set(0, 0, 4.6);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
-      alpha: false,
+      alpha: true,
     });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setClearColor(0xf8fafc, 1.0);
+    renderer.setClearColor(0x000000, 0);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
 
-    // 2. High-End Architectural Studio 3-Point Lighting with Soft Shadowing
-    const ambientLight = new THREE.AmbientLight(0xffffff, 2.2);
-    scene.add(ambientLight);
+    // 2. Soft Bright Studio Lighting
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xdbeafe, 1.9);
+    scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0x0284c7, 1.8);
-    keyLight.position.set(-4, 5, 4);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    keyLight.position.set(-2.5, 4.5, 5.0);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x6366f1, 1.2);
-    fillLight.position.set(4, 3, 3.5);
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.95);
+    fillLight.position.set(3.5, 1.5, 4.0);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 2.0);
-    rimLight.position.set(0, 5, -4);
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.15);
+    rimLight.position.set(0, 3.0, -4.0);
     scene.add(rimLight);
 
-    const auraLight = new THREE.PointLight(0x0284c7, 1.8, 6);
-    auraLight.position.set(0, 0.3, 1.2);
-    scene.add(auraLight);
+    // 3. Build the Friendly AI Receptionist Face (Head-Only)
+    const characterRoot = new THREE.Group();
+    characterRoot.position.set(0, -0.02, 0);
+    scene.add(characterRoot);
 
-    // Soft Studio Drop-Shadow Ground Disc beneath robot for grounding
-    const shadowCanvas = document.createElement('canvas');
-    shadowCanvas.width = 128;
-    shadowCanvas.height = 128;
-    const sCtx = shadowCanvas.getContext('2d');
-    const sGrad = sCtx.createRadialGradient(64, 64, 0, 64, 64, 64);
-    sGrad.addColorStop(0, 'rgba(15, 23, 42, 0.32)');
-    sGrad.addColorStop(0.5, 'rgba(15, 23, 42, 0.1)');
-    sGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-    sCtx.fillStyle = sGrad;
-    sCtx.fillRect(0, 0, 128, 128);
-    const shadowTexture = new THREE.CanvasTexture(shadowCanvas);
-    const shadowGeo = new THREE.PlaneGeometry(3.5, 2.2);
-    const shadowMat = new THREE.MeshBasicMaterial({
-      map: shadowTexture,
-      transparent: true,
-      depthWrite: false,
+    const whiteShellMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.18,
+      metalness: 0.03,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
     });
-    const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
-    shadowMesh.rotation.x = -Math.PI / 2;
-    shadowMesh.position.set(0, -1.35, 0);
-    scene.add(shadowMesh);
 
-    // 3. Ultra-Clean Professional Ambient Wave Ribbon (Positioned exclusively in background, behind robot)
-    const particleCount = 14000;
-    const waveGeom = new THREE.BufferGeometry();
-    const positions = new Float32Array(particleCount * 3);
-    const colors = new Float32Array(particleCount * 3);
-    const originalY = new Float32Array(particleCount);
-    const waveFreqs = new Float32Array(particleCount);
+    const headsetDarkMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.35,
+      metalness: 0.25,
+    });
 
-    const primaryColor = new THREE.Color(0x0284c7); // Executive sapphire
-    const secondaryColor = new THREE.Color(0x38bdf8); // Light cyan
-    const accentColor = new THREE.Color(0x64748b);  // Subtle slate
+    const headsetPadMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.75,
+      metalness: 0.05,
+    });
 
-    for (let i = 0; i < particleCount; i++) {
-      const u = (i % 160) / 160 - 0.5;
-      const v = Math.floor(i / 160) / 90 - 0.5;
+    const eyeSocketMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.25,
+      roughness: 0.3,
+    });
 
-      // Keep particles pushed deep in the background (-2.2 to -5.0) so they NEVER obstruct the robot's face
-      const x = u * 24 + (Math.random() - 0.5) * 0.1;
-      const z = -2.4 + v * 5.0 + Math.sin(u * 4) * 0.8;
-      const y = Math.sin(u * 3.2) * 1.2 + (Math.random() - 0.5) * 0.15;
+    const eyeLensMat = new THREE.MeshPhysicalMaterial({
+      color: 0x090d16,
+      roughness: 0.05,
+      metalness: 0.05,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    });
 
-      positions[i * 3] = x;
-      positions[i * 3 + 1] = y;
-      positions[i * 3 + 2] = z;
+    const catchlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const browMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.4,
+      metalness: 0.2,
+    });
 
-      originalY[i] = y;
-      waveFreqs[i] = 0.8 + Math.random() * 1.2;
+    const micLedMat = new THREE.MeshBasicMaterial({
+      color: STATE_ACCENTS.idle.clone(),
+    });
 
-      const col = Math.random() > 0.4 ? primaryColor : secondaryColor;
+    // --- Head Group ---
+    const headGroup = new THREE.Group();
+    characterRoot.add(headGroup);
 
-      colors[i * 3] = col.r;
-      colors[i * 3 + 1] = col.g;
-      colors[i * 3 + 2] = col.b;
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0, 64, 64), whiteShellMat);
+    headMesh.scale.set(1.05, 0.95, 0.96);
+    headGroup.add(headMesh);
+
+    // --- Friendly Eyes ---
+    function createEye(side) {
+      const eyeHolder = new THREE.Group();
+      const xPos = side * 0.34;
+      eyeHolder.position.set(xPos, 0.04, 0.905);
+      eyeHolder.rotation.y = side * 0.28;
+      eyeHolder.rotation.x = -0.03;
+
+      const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.026, 20, 48), eyeSocketMat);
+      bezel.scale.set(0.84, 1.18, 0.7);
+      eyeHolder.add(bezel);
+
+      const pupilGroup = new THREE.Group();
+      eyeHolder.add(pupilGroup);
+
+      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.195, 36, 36), eyeLensMat);
+      lens.scale.set(0.84, 1.18, 0.24);
+      pupilGroup.add(lens);
+
+      const glint1 = new THREE.Mesh(new THREE.CircleGeometry(0.038, 24), catchlightMat);
+      glint1.position.set(-0.052, 0.075, 0.052);
+      glint1.rotation.y = -0.22;
+      glint1.rotation.x = -0.25;
+      pupilGroup.add(glint1);
+
+      const glint2 = new THREE.Mesh(new THREE.CircleGeometry(0.016, 16), catchlightMat);
+      glint2.position.set(-0.025, 0.025, 0.053);
+      glint2.rotation.y = -0.22;
+      glint2.rotation.x = -0.25;
+      pupilGroup.add(glint2);
+
+      return { eyeHolder, pupilGroup };
     }
 
-    waveGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    waveGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const leftEye = createEye(-1);
+    const rightEye = createEye(1);
+    headGroup.add(leftEye.eyeHolder);
+    headGroup.add(rightEye.eyeHolder);
 
-    // Crisp soft particle sprite
-    const cCanvas = document.createElement('canvas');
-    cCanvas.width = 32;
-    cCanvas.height = 32;
-    const ctx = cCanvas.getContext('2d');
-    const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
-    grad.addColorStop(0, 'rgba(2, 132, 199, 0.9)');
-    grad.addColorStop(0.3, 'rgba(56, 189, 248, 0.5)');
-    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 32, 32);
+    // --- Expressive Eyebrows ---
+    function createBrow(side) {
+      const curve = new THREE.QuadraticBezierCurve3(
+        new THREE.Vector3(-0.12, -0.012, 0),
+        new THREE.Vector3(0, 0.016, 0.015),
+        new THREE.Vector3(0.12, -0.012, 0)
+      );
+      const geo = new THREE.TubeGeometry(curve, 20, 0.011, 10, false);
+      const brow = new THREE.Mesh(geo, browMat);
+      brow.position.set(side * 0.34, 0.34, 0.87);
+      brow.rotation.y = side * 0.28;
+      brow.rotation.x = -0.22;
+      return brow;
+    }
 
-    const spriteTexture = new THREE.CanvasTexture(cCanvas);
+    const browL = createBrow(-1);
+    const browR = createBrow(1);
+    headGroup.add(browL);
+    headGroup.add(browR);
 
-    const waveMaterial = new THREE.PointsMaterial({
-      size: 0.038,
-      map: spriteTexture,
-      transparent: true,
-      blending: THREE.NormalBlending,
-      depthWrite: false,
-      vertexColors: true,
-      opacity: 0.65,
-    });
+    // --- Friendly Smile & Talking Mouth ---
+    const mouthGroup = new THREE.Group();
+    mouthGroup.position.set(0, -0.35, 0.905);
+    mouthGroup.rotation.x = 0.24;
+    headGroup.add(mouthGroup);
 
-    const waveParticles = new THREE.Points(waveGeom, waveMaterial);
-    scene.add(waveParticles);
+    const upperSmileCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-0.15, 0.025, -0.015),
+      new THREE.Vector3(0, -0.02, 0.012),
+      new THREE.Vector3(0.15, 0.025, -0.015)
+    );
+    const upperLip = new THREE.Mesh(
+      new THREE.TubeGeometry(upperSmileCurve, 28, 0.013, 12, false),
+      headsetPadMat
+    );
+    mouthGroup.add(upperLip);
 
-    // 4. Instantiate 3D Glossy White Cybernetic Robot
-    const robot = buildGlossyRobot();
-    robot.root.position.set(0, -0.05, 0);
-    scene.add(robot.root);
+    const lowerSmileCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-0.14, 0.022, -0.015),
+      new THREE.Vector3(0, -0.022, 0.012),
+      new THREE.Vector3(0.14, 0.022, -0.015)
+    );
+    const lowerLip = new THREE.Mesh(
+      new THREE.TubeGeometry(lowerSmileCurve, 28, 0.012, 12, false),
+      headsetPadMat
+    );
+    mouthGroup.add(lowerLip);
 
-    // 5. Natural Animation & Reactive Color Transformation Loop
+    const mouthCavity = new THREE.Mesh(
+      new THREE.CircleGeometry(0.11, 24),
+      new THREE.MeshBasicMaterial({ color: 0x0f172a })
+    );
+    mouthCavity.scale.set(1.15, 0.05, 1);
+    mouthCavity.position.set(0, -0.002, -0.004);
+    mouthGroup.add(mouthCavity);
+
+    // --- Concierge Headset & Boom Microphone ---
+    const headsetGroup = new THREE.Group();
+    headGroup.add(headsetGroup);
+
+    const headband = new THREE.Mesh(
+      new THREE.TorusGeometry(1.06, 0.036, 16, 64, Math.PI * 1.04),
+      headsetDarkMat
+    );
+    headband.rotation.z = -Math.PI * 0.02;
+    headband.position.y = 0.04;
+    headsetGroup.add(headband);
+
+    function createEarcup(side) {
+      const cupGroup = new THREE.Group();
+      cupGroup.position.set(side * 1.07, -0.03, 0.02);
+
+      const cushion = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.24, 0.09, 32),
+        headsetPadMat
+      );
+      cushion.rotation.z = Math.PI / 2;
+      cushion.scale.set(1.18, 1, 0.92);
+      cupGroup.add(cushion);
+
+      const shell = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.42, 0.34),
+        headsetDarkMat
+      );
+      shell.position.x = side * 0.05;
+      cupGroup.add(shell);
+
+      const stripeMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+      for (let i = -1; i <= 1; i++) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.02, 0.07), stripeMat);
+        stripe.position.set(side * 0.106, i * 0.042, 0);
+        cupGroup.add(stripe);
+      }
+
+      return cupGroup;
+    }
+
+    headsetGroup.add(createEarcup(-1));
+    headsetGroup.add(createEarcup(1));
+
+    const boomCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(1.11, -0.14, 0.08),
+      new THREE.Vector3(1.06, -0.28, 0.45),
+      new THREE.Vector3(0.84, -0.36, 0.78),
+      new THREE.Vector3(0.46, -0.37, 0.95),
+    ]);
+    const boomArm = new THREE.Mesh(
+      new THREE.TubeGeometry(boomCurve, 28, 0.015, 12, false),
+      headsetDarkMat
+    );
+    headsetGroup.add(boomArm);
+
+    const micTip = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.026, 0.045, 8, 16),
+      headsetPadMat
+    );
+    micTip.position.set(0.44, -0.37, 0.96);
+    micTip.rotation.z = Math.PI * 0.45;
+    micTip.rotation.y = -0.35;
+    headsetGroup.add(micTip);
+
+    const micLed = new THREE.Mesh(new THREE.SphereGeometry(0.014, 12, 12), micLedMat);
+    micLed.position.set(0.395, -0.37, 0.975);
+    headsetGroup.add(micLed);
+
+    // 4. Animation Loop
     const clock = new THREE.Clock();
+    let animId;
+
     let blinkTimer = 0;
-    let nextBlink = 3.2;
+    let nextBlink = 3.0;
     let isBlinking = false;
     let blinkProgress = 0;
 
-    let targetHeadY = 0;
-    let targetHeadX = 0;
-    let curHeadY = 0;
     let curHeadX = 0;
-
-    // Color definitions
-    const purpleLightColor = new THREE.Color(0x9333ea); // LISTENING: Vibrant Violet
-    const greenLightColor = new THREE.Color(0x16a34a);  // AI TALKING: Deep Executive Emerald
-    const defaultLightColor = new THREE.Color(0x0284c7); // IDLE: Executive Blue
+    let curHeadY = 0;
+    let curHeadZ = 0;
+    let curHeadPosZ = 0;
+    let curMouthOpen = 0;
+    let curBrowLY = 0.34;
+    let curBrowRY = 0.34;
+    let curBrowLZ = 0;
+    let curBrowRZ = 0;
 
     const animate = () => {
       const delta = clock.getDelta();
       const elapsed = clock.getElapsedTime();
-
       const curState = stateRef.current;
-      const audioVol = levelsRef ? levelsRef.current.ai : levelRef.current;
+
+      const aiVol = levelsRef ? levelsRef.current.ai : levelRef.current;
       const micVol = levelsRef ? levelsRef.current.mic : micLevelRef.current;
 
-      const activeFactor =
-        curState === 'speaking'
-          ? Math.max(0.2, audioVol * 2.4)
-          : curState === 'hearing'
-            ? Math.max(0.18, micVol * 2.0)
-            : 0.12;
+      const targetAccent = STATE_ACCENTS[curState] || STATE_ACCENTS.idle;
+      micLedMat.color.lerp(targetAccent, 0.12);
+      eyeSocketMat.emissive.lerp(targetAccent, 0.08);
 
-      // Color transitions
-      let targetLighting = defaultLightColor;
+      const hoverY = Math.sin(elapsed * 1.6) * 0.036;
+      characterRoot.position.y = -0.02 + hoverY;
+
+      let targetHeadX = 0;
+      let targetHeadY = 0;
+      let targetHeadZ = 0;
+      let targetHeadPosZ = 0;
+      let targetMouthOpen = 0;
+      let targetBrowLY = 0.34;
+      let targetBrowRY = 0.34;
+      let targetBrowLZ = 0;
+      let targetBrowRZ = 0;
+
       if (curState === 'hearing') {
-        targetLighting = purpleLightColor; // PURPLE WHEN LISTENING
+        const nod = Math.min(0.06, micVol * 0.14) * Math.sin(elapsed * 9);
+        targetHeadX = 0.06 + nod;
+        targetHeadY = Math.sin(elapsed * 0.9) * 0.04;
+        targetHeadZ = 0.045;
+        targetHeadPosZ = 0.08;
+        targetBrowLY = 0.365;
+        targetBrowRY = 0.365;
+        targetBrowLZ = 0.04;
+        targetBrowRZ = -0.04;
+      } else if (curState === 'thinking') {
+        targetHeadX = -0.085 + Math.sin(elapsed * 1.5) * 0.015;
+        targetHeadY = 0.13 + Math.cos(elapsed * 1.1) * 0.03;
+        targetHeadZ = -0.04;
+        targetBrowLY = 0.37;
+        targetBrowRY = 0.325;
+        targetBrowLZ = 0.06;
+        targetBrowRZ = 0.05;
       } else if (curState === 'speaking') {
-        targetLighting = greenLightColor;  // GREEN WHEN AI TALKING
-      } else if (curState === 'thinking') {
-        targetLighting = new THREE.Color(0xd97706);
-      }
+        const speechEnergy = Math.min(1, aiVol * 2.6);
+        const syllableWave = 0.55 + 0.45 * Math.sin(elapsed * 17);
+        targetMouthOpen = speechEnergy * syllableWave;
 
-      keyLight.color.lerp(targetLighting, 0.1);
-      auraLight.color.lerp(targetLighting, 0.1);
-      auraLight.intensity = 1.4 + activeFactor * 1.8;
-
-      // Update robot LED shaders, mouth equalizer, and eyes
-      robot.updateState(curState, audioVol, micVol);
-
-      // Natural Breathing & Hover Float
-      const floatOffset = Math.sin(elapsed * 1.5) * 0.04;
-      robot.torso.position.y = -0.65 + floatOffset * 0.7;
-      robot.head.position.y = 0.22 + floatOffset;
-
-      // Conversational Head Gesturing & Attention Tracking
-      if (curState === 'speaking') {
-        targetHeadY = Math.sin(elapsed * 2.8) * 0.07 * (1 + audioVol);
-        targetHeadX = -0.02 + Math.cos(elapsed * 3.4) * 0.05 * (1 + audioVol);
-        robot.armR.rotation.z = -0.1 + Math.sin(elapsed * 3.0) * 0.08 * (1 + audioVol);
-      } else if (curState === 'hearing') {
-        targetHeadY = Math.sin(elapsed * 0.8) * 0.04;
-        targetHeadX = 0.05 + Math.sin(elapsed * 1.2) * 0.02;
-        robot.armR.rotation.z = 0.05;
-      } else if (curState === 'thinking') {
-        targetHeadY = 0.07;
-        targetHeadX = -0.04;
+        targetHeadX = Math.sin(elapsed * 3.2) * 0.035 * (0.4 + speechEnergy);
+        targetHeadY = Math.sin(elapsed * 1.9) * 0.06 * (0.4 + speechEnergy);
+        targetHeadZ = Math.cos(elapsed * 2.4) * 0.025;
+        targetBrowLY = 0.34 + speechEnergy * 0.03;
+        targetBrowRY = 0.34 + speechEnergy * 0.03;
+      } else if (curState === 'offline') {
+        targetHeadX = 0.12;
+        targetHeadY = 0;
+        targetHeadZ = 0;
+        targetBrowLY = 0.325;
+        targetBrowRY = 0.325;
       } else {
-        targetHeadY = Math.sin(elapsed * 0.5) * 0.03;
-        targetHeadX = Math.cos(elapsed * 0.4) * 0.02;
-        robot.armR.rotation.z = 0;
+        targetHeadX = Math.sin(elapsed * 0.7) * 0.02;
+        targetHeadY = Math.sin(elapsed * 0.45) * 0.045;
+        targetHeadZ = Math.cos(elapsed * 0.5) * 0.015;
       }
 
-      curHeadY += (targetHeadY - curHeadY) * 0.09;
-      curHeadX += (targetHeadX - curHeadX) * 0.09;
-      robot.head.rotation.y = curHeadY;
-      robot.head.rotation.x = curHeadX;
+      curHeadX += (targetHeadX - curHeadX) * 0.1;
+      curHeadY += (targetHeadY - curHeadY) * 0.1;
+      curHeadZ += (targetHeadZ - curHeadZ) * 0.1;
+      curHeadPosZ += (targetHeadPosZ - curHeadPosZ) * 0.08;
+      curMouthOpen += (targetMouthOpen - curMouthOpen) * 0.28;
+      curBrowLY += (targetBrowLY - curBrowLY) * 0.12;
+      curBrowRY += (targetBrowRY - curBrowRY) * 0.12;
+      curBrowLZ += (targetBrowLZ - curBrowLZ) * 0.12;
+      curBrowRZ += (targetBrowRZ - curBrowRZ) * 0.12;
 
-      // Periodic Digital Eye Blinks
+      headGroup.rotation.set(curHeadX, curHeadY, curHeadZ);
+      headGroup.position.z = curHeadPosZ;
+
+      browL.position.y = curBrowLY;
+      browR.position.y = curBrowRY;
+      browL.rotation.z = curBrowLZ;
+      browR.rotation.z = curBrowRZ;
+
+      const openDrop = curMouthOpen * 0.068;
+      lowerLip.position.y = -openDrop;
+      lowerLip.scale.y = 1 + curMouthOpen * 0.5;
+      mouthCavity.scale.set(
+        0.95 + curMouthOpen * 0.25,
+        Math.max(0.03, curMouthOpen * 0.62),
+        1
+      );
+      mouthCavity.position.y = -openDrop * 0.48;
+
       blinkTimer += delta;
-      if (!isBlinking && blinkTimer > nextBlink) {
+      if (!isBlinking && blinkTimer >= nextBlink) {
         isBlinking = true;
         blinkProgress = 0;
         blinkTimer = 0;
-        nextBlink = 2.8 + Math.random() * 3.8;
+        nextBlink = 2.6 + Math.random() * 3.4;
       }
       if (isBlinking) {
         blinkProgress += delta / 0.14;
-        const blinkScale = 1.0 - Math.sin(blinkProgress * Math.PI) * 0.85;
-        robot.eyeL.scale.y = blinkScale;
-        robot.eyeR.scale.y = blinkScale;
+        const blinkScale = Math.max(0.06, 1.0 - Math.sin(blinkProgress * Math.PI) * 0.94);
+        leftEye.pupilGroup.scale.y = blinkScale;
+        rightEye.pupilGroup.scale.y = blinkScale;
         if (blinkProgress >= 1.0) {
           isBlinking = false;
-          robot.eyeL.scale.y = 1.0;
-          robot.eyeR.scale.y = 1.0;
+          leftEye.pupilGroup.scale.y = 1.0;
+          rightEye.pupilGroup.scale.y = 1.0;
         }
       }
-
-      // Continuous Fluid Particle Wave Surface
-      const pArr = waveGeom.attributes.position.array;
-      const cArr = waveGeom.attributes.color.array;
-      const waveSpeed = 1.1 + activeFactor * 1.6;
-
-      for (let i = 0; i < particleCount; i++) {
-        const idx = i * 3;
-        const x = pArr[idx];
-        const freq = waveFreqs[i];
-
-        const w1 = Math.sin(x * 0.75 + elapsed * waveSpeed + freq) * (0.42 + activeFactor * 0.6);
-        const w2 = Math.cos(x * 0.4 - elapsed * (waveSpeed * 0.7) + freq * 0.4) * (0.32 + activeFactor * 0.4);
-        pArr[idx + 1] = originalY[i] + w1 + w2;
-
-        if (curState === 'hearing' && i % 4 === 0) {
-          cArr[idx] = purpleLightColor.r;
-          cArr[idx + 1] = purpleLightColor.g;
-          cArr[idx + 2] = purpleLightColor.b;
-        } else if (curState === 'speaking' && i % 4 === 0) {
-          cArr[idx] = greenLightColor.r;
-          cArr[idx + 1] = greenLightColor.g;
-          cArr[idx + 2] = greenLightColor.b;
-        }
-      }
-      waveGeom.attributes.position.needsUpdate = true;
-      waveGeom.attributes.color.needsUpdate = true;
-
-      // Subtle camera breathing
-      camera.position.x = Math.sin(elapsed * 0.22) * 0.06;
-      camera.position.y = 0.15 + Math.cos(elapsed * 0.28) * 0.04;
-      camera.lookAt(0, 0.15, 0);
 
       renderer.render(scene, camera);
-      requestAnimationFrame(animate);
+      animId = requestAnimationFrame(animate);
     };
 
-    const animReq = requestAnimationFrame(animate);
+    animId = requestAnimationFrame(animate);
 
     const handleResize = () => {
       if (!container) return;
@@ -305,17 +439,18 @@ export default function RobotExperienceScene({ state = 'idle', level = 0, micLev
       renderer.setSize(width, height);
     };
 
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(container);
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(animReq);
+      cancelAnimationFrame(animId);
+      resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
       if (container && renderer.domElement) {
         container.removeChild(renderer.domElement);
       }
       renderer.dispose();
-      waveGeom.dispose();
-      waveMaterial.dispose();
     };
   }, []);
 
