@@ -10,9 +10,15 @@ import SampleCarouselBg from './SampleCarouselBg.jsx';
 //   - lets the operator change settings / send commands
 // Override the address with VITE_PY_WS in .env, e.g. VITE_PY_WS=ws://192.168.1.20:8765
 // ---------------------------------------------------------------------------
+const isLocalhost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === '::1');
+
 const WS_URL =
   (import.meta.env && import.meta.env.VITE_PY_WS) ||
-  `ws://${window.location.hostname || 'localhost'}:8765`;
+  (isLocalhost ? `ws://${window.location.hostname}:8765` : `ws://localhost:8765`);
 
 const STATE_LABEL = {
   idle: 'Listening',
@@ -506,15 +512,13 @@ export default function App() {
       )}
 
       {!connected && (
-        <div className="start-overlay">
-          <div className="brand-section" style={{ marginBottom: 12 }}>
-            <img src="/assets/logo.svg" alt="Mustafa Enterprises Logo" className="brand-logo start-logo" />
-            <span className="brand-title">MUSTAFA ENTERPRISES</span>
-          </div>
-          <p className="start-hint">
-            {link === 'connecting' ? 'Connecting to voice engine…' : 'Voice engine offline – start voice_chat.py'}
-          </p>
-          <p className="start-hint" style={{ textTransform: 'none', opacity: 0.7 }}>{WS_URL}</p>
+        <div className="connection-status-pill offline" title={WS_URL}>
+          <span className="conn-dot"></span>
+          <span>
+            {link === 'connecting'
+              ? 'Connecting to Voice Engine (ws://localhost:8765)...'
+              : 'Voice Engine Offline — Start pythonvoiceAgent.py locally'}
+          </span>
         </div>
       )}
     </div>
