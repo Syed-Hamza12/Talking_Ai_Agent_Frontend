@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 /**
  * Friendly Executive AI Virtual Receptionist (Head-Only, Transparent Canvas)
- * Floats cleanly in front of the 2-row moving product sample background.
+ * Positioned at normal scale on the left side in front of the 2-row moving product sample background.
  */
 
 const STATE_ACCENTS = {
@@ -70,9 +70,14 @@ export default function RobotExperienceScene({
     rimLight.position.set(0, 3.0, -4.0);
     scene.add(rimLight);
 
-    // 3. Build the Friendly AI Receptionist Face (Head-Only)
+    // 3. Build the Friendly AI Receptionist Face (Normal Size, Left-Aligned)
+    const BASE_X = -1.85;
+    const BASE_Y = -0.02;
+
     const characterRoot = new THREE.Group();
-    characterRoot.position.set(0, -0.02, 0);
+    characterRoot.position.set(BASE_X, BASE_Y, 0);
+    characterRoot.scale.set(0.95, 0.95, 0.95);
+    characterRoot.rotation.y = 0.28;
     scene.add(characterRoot);
 
     const whiteShellMat = new THREE.MeshPhysicalMaterial({
@@ -325,7 +330,7 @@ export default function RobotExperienceScene({
       eyeSocketMat.emissive.lerp(targetAccent, 0.08);
 
       const hoverY = Math.sin(elapsed * 1.6) * 0.036;
-      characterRoot.position.y = -0.02 + hoverY;
+      characterRoot.position.y = BASE_Y + hoverY;
 
       let targetHeadX = 0;
       let targetHeadY = 0;
